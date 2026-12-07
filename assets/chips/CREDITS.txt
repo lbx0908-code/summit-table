@@ -1,0 +1,12 @@
+Poker Chips by fartheststar, Freesound, CC0 1.0 Universal
+https://freesound.org/people/fartheststar/packs/12843/
+https://creativecommons.org/publicdomain/zero/1.0/
+
+call.pcm: poker_chips5.wav, sound 201809
+raise.pcm: poker_chips6.wav, sound 201808
+collect.pcm: poker_chips1.wav, sound 201807
+push.pcm: poker_chips2.wav, sound 201806
+
+The author describes these as clay/ceramic poker chips recorded with a Zoom H4n.
+The distributed clips were decoded from the high-quality previews, converted
+to 24 kHz, 16-bit mono PCM and peak-normalized.

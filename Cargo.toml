@@ -1,0 +1,18 @@
+[package]
+name = "summit-table"
+version = "0.4.0"
+edition = "2021"
+build = "build.rs"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+raylib-sys = "6.0"
+gizlet-device-input = { git = "https://github.com/gizlet/device-input", tag = "v1.2.0", features = ["raylib"] }
+tempfile = "3"
+tiny-skia = "0.11"
+fontdue = "0.9"
+fs2 = "0.4"
+
+[features]
+gizlet-os = ["raylib-sys/nobuild", "gizlet-device-input/evdev"]

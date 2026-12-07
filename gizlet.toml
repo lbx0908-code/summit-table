@@ -1,0 +1,56 @@
+id = "games.summit-table.championship"
+name = "Summit Table"
+version = "0.4.0"
+kind = "app"
+category = "game"
+subcategories = ["strategy", "simulation"]
+runtime = 1
+color = "#12504C"
+description = "Play a 27-seat no-limit hold’em freezeout with squid tokens, all-in spotlights and explained showdowns. Podium finishes earn 30, 20 or 10 minutes of time credit."
+icon = "store/icon.png"
+cover = "store/cover.png"
+screenshots = ["store/table.png", "store/showdown.png", "store/stats.png", "store/all-in.png", "store/lobby.png", "store/rules.png"]
+
+[names]
+zh-CN = "巅峰牌桌"
+[descriptions]
+zh-CN = "从三张九人桌打进冠军单挑，体验鱿鱼局、全下通报与逐手摊牌解说。冠亚季军分别获得 30、20、10 分钟时间余额。"
+[about]
+en = "store/about.en.md"
+zh-CN = "store/about.zh-CN.md"
+[[controls]]
+button = "dpad"
+action = "Select an action or adjust a wager"
+actions = { zh-CN = "选择行动，或调整加注金额" }
+[[controls]]
+button = "a"
+action = "Confirm or deal the next hand"
+actions = { zh-CN = "确认选择或发下一手" }
+[[controls]]
+button = "b"
+action = "Back, pause, or exit from the lobby"
+actions = { zh-CN = "返回、暂停或从大厅退出" }
+[[controls]]
+button = "x"
+action = "Mute or unmute game sounds"
+actions = { zh-CN = "开关游戏音效" }
+[[controls]]
+button = "y"
+action = "Open or close statistics and tournament history"
+actions = { zh-CN = "查看或关闭数据复盘及历史战绩" }
+[[packages]]
+target = "aarch64-unknown-linux-gnu"
+tier = "lite"
+entry = "bin/summit-table"
+[[packages]]
+target = "aarch64-apple-darwin"
+tier = "full"
+entry = "bin/summit-table"
+[[packages]]
+target = "x86_64-apple-darwin"
+tier = "full"
+entry = "bin/summit-table"
+[[packages]]
+target = "x86_64-pc-windows-msvc"
+tier = "full"
+entry = "bin/summit-table.exe"

@@ -1,0 +1,692 @@
+use serde::{Deserialize, Serialize};
+
+pub const FIELD: usize = 27;
+pub const STACK: i32 = 60000;
+pub const BLINDS: &[i32] = &[
+    400, 600, 1000, 1500, 2000, 3000, 4000, 6000, 8000, 12000, 16000, 24000, 40000, 60000, 100000,
+    160000,
+];
+pub const NAMES: [&str; FIELD] = [
+    "YOU", "Vega", "Sable", "Rio", "Noor", "Alba", "Wolf", "Juno", "Cruz", "Jade", "Kai", "Rose",
+    "Nico", "Axel", "Bea", "Luca", "Faye", "Miro", "Ari", "Otto", "Fern", "Cleo", "Ren", "Iris",
+    "Sol", "Vale", "June",
+];
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Dice(pub u64);
+impl Dice {
+    pub fn pick(&mut self, limit: usize) -> usize {
+        self.0 = self
+            .0
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        ((self.0 >> 32) as usize) % limit
+    }
+}
+
+pub fn rank(cards: &[u8]) -> u32 {
+    let mut counts = [0u8; 15];
+    let mut suits = [0u16; 4];
+    let mut mask = 0u16;
+    for &card in cards {
+        let value = card % 13 + 2;
+        counts[value as usize] += 1;
+        suits[(card / 13) as usize] |= 1 << value;
+        mask |= 1 << value;
+    }
+    fn straight(mut mask: u16) -> u32 {
+        if mask & (1 << 14) != 0 {
+            mask |= 2;
+        }
+        (5..=14)
+            .rev()
+            .find(|high| mask >> (high - 4) & 31 == 31)
+            .unwrap_or(0)
+    }
+    fn pack(kind: u32, ranks: impl IntoIterator<Item = u32>) -> u32 {
+        let mut result = kind << 20;
+        for (index, value) in ranks.into_iter().take(5).enumerate() {
+            result |= value << (16 - index * 4);
+        }
+        result
+    }
+    let values = || (2..=14u32).rev();
+    let group = |n: u8| values().filter(move |&value| counts[value as usize] >= n);
+    let flush = suits.into_iter().find(|suit| suit.count_ones() >= 5);
+    if let Some(high) = flush.map(straight).filter(|&high| high > 0) {
+        return pack(8, [high]);
+    }
+    if let Some(quad) = group(4).next() {
+        return pack(
+            7,
+            [quad, group(1).find(|&value| value != quad).unwrap_or(0)],
+        );
+    }
+    let trips = group(3).next();
+    if let Some(trip) = trips {
+        if let Some(pair) = group(2).find(|&value| value != trip) {
+            return pack(6, [trip, pair]);
+        }
+    }
+    if let Some(flush) = flush {
+        return pack(5, values().filter(|value| flush & (1 << value) != 0));
+    }
+    if straight(mask) > 0 {
+        return pack(4, [straight(mask)]);
+    }
+    if let Some(trip) = trips {
+        return pack(
+            3,
+            [trip]
+                .into_iter()
+                .chain(group(1).filter(|&value| value != trip).take(2)),
+        );
+    }
+    let pairs: Vec<_> = group(2).take(2).collect();
+    if pairs.len() == 2 {
+        return pack(
+            2,
+            [
+                pairs[0],
+                pairs[1],
+                group(1).find(|value| !pairs.contains(value)).unwrap_or(0),
+            ],
+        );
+    }
+    if let Some(&pair) = pairs.first() {
+        return pack(
+            1,
+            [pair]
+                .into_iter()
+                .chain(group(1).filter(|&value| value != pair).take(3)),
+        );
+    }
+    pack(0, group(1))
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize)]
+pub enum Move {
+    Fold,
+    Call,
+    Raise(i32),
+}
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub enum AllInKind {
+    Call,
+    Raise,
+    SmallBlind,
+    BigBlind,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AllIn {
+    pub seat: usize,
+    pub kind: AllInKind,
+    pub amount: i32,
+    pub street: usize,
+    pub total: i32,
+}
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Pot {
+    pub eligible: Vec<usize>,
+    pub shares: Vec<(usize, i32)>,
+    pub refund: bool,
+}
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Hand {
+    #[serde(default)]
+    pub decisions: Option<Vec<crate::stats::Decision>>,
+    #[serde(default)]
+    pub all_ins: Vec<AllIn>,
+    #[serde(default)]
+    pub pots: Vec<Pot>,
+    pub ids: Vec<usize>,
+    pub button: usize,
+    pub hole: Vec<[u8; 2]>,
+    pub board: [u8; 5],
+    pub street: usize,
+    pub actor: usize,
+    pub bb: i32,
+    pub live: Vec<bool>,
+    pub paid: Vec<i32>,
+    pub ante: i32,
+    pub bets: Vec<i32>,
+    pub price: i32,
+    pub increment: i32,
+    pub faced: Vec<i32>,
+    pub pending: Vec<bool>,
+    pub done: bool,
+    pub showdown: bool,
+    pub won: Vec<i32>,
+    pub main_winners: Vec<usize>,
+    pub fee: i32,
+    pub debtor: Option<usize>,
+    pub last: Option<(usize, Move, i32)>,
+}
+impl Hand {
+    pub fn start(
+        ids: Vec<usize>,
+        button: usize,
+        bb: i32,
+        chips: &mut [i32],
+        dice: &mut Dice,
+    ) -> Self {
+        let size = ids.len();
+        let mut deck: Vec<u8> = (0..52).collect();
+        for end in (1..52).rev() {
+            deck.swap(end, dice.pick(end + 1));
+        }
+        let offset = size * 2;
+        let mut hand = Self {
+            decisions: Some(Vec::new()),
+            all_ins: vec![],
+            pots: vec![],
+            ids,
+            button,
+            hole: (0..size)
+                .map(|seat| [deck[seat], deck[size + seat]])
+                .collect(),
+            board: [
+                deck[offset + 1],
+                deck[offset + 2],
+                deck[offset + 3],
+                deck[offset + 5],
+                deck[offset + 7],
+            ],
+            street: 0,
+            actor: 0,
+            bb,
+            live: vec![true; size],
+            paid: vec![0; size],
+            ante: 0,
+            bets: vec![0; size],
+            price: bb,
+            increment: bb,
+            faced: vec![-1; size],
+            pending: vec![true; size],
+            done: false,
+            showdown: false,
+            won: vec![0; size],
+            main_winners: vec![],
+            fee: 0,
+            debtor: None,
+            last: None,
+        };
+        let small = if size == 2 {
+            button
+        } else {
+            (button + 1) % size
+        };
+        let big = (small + 1) % size;
+        hand.pay(small, bb / 2, chips, true);
+        hand.pay(big, bb, chips, true);
+        hand.ante = bb.min(chips[hand.ids[big]]);
+        chips[hand.ids[big]] -= hand.ante;
+        for (seat, kind, extra) in [
+            (small, AllInKind::SmallBlind, 0),
+            (big, AllInKind::BigBlind, hand.ante),
+        ] {
+            if chips[hand.ids[seat]] == 0 {
+                hand.all_ins.push(AllIn {
+                    seat,
+                    kind,
+                    amount: hand.bets[seat] + extra,
+                    street: 0,
+                    total: hand.bets[seat],
+                });
+            }
+        }
+        hand.advance(big, chips);
+        hand
+    }
+    fn pay(&mut self, seat: usize, amount: i32, chips: &mut [i32], street: bool) {
+        let id = self.ids[seat];
+        let amount = amount.min(chips[id]);
+        chips[id] -= amount;
+        self.paid[seat] += amount;
+        if street {
+            self.bets[seat] += amount;
+        }
+    }
+    pub fn visible(&self) -> usize {
+        if self.showdown {
+            5
+        } else {
+            [0, 3, 4, 5][self.street]
+        }
+    }
+    pub fn due(&self) -> i32 {
+        (self.price - self.bets[self.actor]).max(0)
+    }
+    pub fn max_bet(&self, chips: &[i32]) -> i32 {
+        self.bets[self.actor] + chips[self.ids[self.actor]]
+    }
+    pub fn minimum(&self) -> i32 {
+        if self.price < self.bb {
+            self.bb
+        } else {
+            self.price + self.increment
+        }
+    }
+    pub fn may_raise(&self, chips: &[i32]) -> bool {
+        let seat = self.actor;
+        !self.done
+            && self.max_bet(chips) > self.price
+            && (self.faced[seat] < 0 || self.price - self.faced[seat] >= self.increment)
+            && self
+                .ids
+                .iter()
+                .enumerate()
+                .any(|(other, &id)| other != seat && self.live[other] && chips[id] > 0)
+    }
+    pub fn play(&mut self, action: Move, chips: &mut [i32]) -> bool {
+        if self.done {
+            return false;
+        }
+        let seat = self.actor;
+        let before = self.bets[seat];
+        let can_raise = self.may_raise(chips);
+        match action {
+            Move::Fold => self.live[seat] = false,
+            Move::Call => self.pay(seat, self.due(), chips, true),
+            Move::Raise(target) => {
+                let max = self.max_bet(chips);
+                if !self.may_raise(chips)
+                    || target > max
+                    || target <= self.price
+                    || (target < self.minimum() && target != max)
+                {
+                    return false;
+                }
+                self.pay(seat, target - before, chips, true);
+                let increase = target - self.price;
+                if increase >= self.increment {
+                    self.increment = increase;
+                }
+                self.price = target;
+                for other in 0..self.ids.len() {
+                    if self.bets[other] < target {
+                        self.pending[other] = true;
+                    }
+                }
+            }
+        }
+        let added = self.bets[seat] - before;
+        if let Some(log) = &mut self.decisions {
+            log.push(crate::stats::Decision {
+                street: self.street,
+                id: self.ids[seat],
+                action,
+                paid: added,
+                can_raise,
+            });
+        }
+        if added > 0 && chips[self.ids[seat]] == 0 {
+            let kind = if matches!(action, Move::Raise(_)) {
+                AllInKind::Raise
+            } else {
+                AllInKind::Call
+            };
+            self.all_ins.push(AllIn {
+                seat,
+                kind,
+                amount: added,
+                street: self.street,
+                total: self.bets[seat],
+            });
+        }
+        self.last = Some((self.ids[seat], action, added));
+        self.pending[seat] = false;
+        self.faced[seat] = self.price;
+        self.advance(seat, chips);
+        true
+    }
+    fn advance(&mut self, mut after: usize, chips: &mut [i32]) {
+        loop {
+            if self.live.iter().filter(|&&live| live).count() == 1 {
+                self.settle(chips);
+                return;
+            }
+            let size = self.ids.len();
+            let actionable = |seat: usize| self.live[seat] && chips[self.ids[seat]] > 0;
+            let actors = (0..size).filter(|&seat| actionable(seat)).count();
+            if let Some(seat) = (1..=size).map(|step| (after + step) % size).find(|&seat| {
+                actionable(seat)
+                    && self.pending[seat]
+                    && (actors > 1 || self.bets[seat] < self.price)
+            }) {
+                self.actor = seat;
+                return;
+            }
+            if self.street == 3 || actors < 2 {
+                self.showdown = true;
+                self.settle(chips);
+                return;
+            }
+            self.street += 1;
+            self.bets.fill(0);
+            self.price = 0;
+            self.increment = self.bb;
+            self.faced.fill(-1);
+            self.pending.fill(true);
+            after = self.button;
+        }
+    }
+    fn settle(&mut self, chips: &mut [i32]) {
+        let mut levels = self.paid.clone();
+        levels.sort_unstable();
+        levels.dedup();
+        let scores: Vec<_> = self
+            .hole
+            .iter()
+            .map(|hole| {
+                let mut cards = self.board.to_vec();
+                cards.extend(hole);
+                rank(&cards)
+            })
+            .collect();
+        let mut lower = 0;
+        for upper in levels.into_iter().filter(|&level| level > 0) {
+            let involved: Vec<_> = (0..self.ids.len())
+                .filter(|&seat| self.paid[seat] >= upper)
+                .collect();
+            let pot =
+                (upper - lower) * involved.len() as i32 + if lower == 0 { self.ante } else { 0 };
+            lower = upper;
+            let mut eligible: Vec<_> = involved
+                .iter()
+                .copied()
+                .filter(|&seat| self.live[seat])
+                .collect();
+            if eligible.is_empty() {
+                eligible = (0..self.ids.len())
+                    .filter(|&seat| self.live[seat])
+                    .collect();
+            }
+            let best = eligible.iter().map(|&seat| scores[seat]).max().unwrap();
+            let mut winners: Vec<_> = eligible
+                .into_iter()
+                .filter(|&seat| scores[seat] == best)
+                .collect();
+            winners.sort_by_key(|seat| (seat + self.ids.len() - self.button - 1) % self.ids.len());
+            if self.main_winners.is_empty() {
+                self.main_winners = winners.clone();
+            }
+            let eligible: Vec<_> = involved
+                .iter()
+                .copied()
+                .filter(|&seat| self.live[seat])
+                .collect();
+            let refund = involved.len() == 1;
+            if self
+                .pots
+                .last()
+                .is_none_or(|pool| pool.eligible != eligible || pool.refund != refund)
+            {
+                self.pots.push(Pot {
+                    eligible,
+                    shares: vec![],
+                    refund,
+                });
+            }
+            let pool = self.pots.last_mut().unwrap();
+            for (index, &seat) in winners.iter().enumerate() {
+                let share = pot / winners.len() as i32
+                    + i32::from((index as i32) < pot % winners.len() as i32);
+                self.won[seat] += share;
+                chips[self.ids[seat]] += share;
+                if let Some((_, total)) = pool.shares.iter_mut().find(|(index, _)| *index == seat) {
+                    *total += share;
+                } else {
+                    pool.shares.push((seat, share));
+                }
+            }
+        }
+        self.done = true;
+    }
+    pub fn ai(&self, chips: &[i32], dice: &mut Dice) -> Move {
+        let hole = self.hole[self.actor];
+        let first = hole[0] % 13 + 2;
+        let second = hole[1] % 13 + 2;
+        let mut cards = self.board[..self.visible()].to_vec();
+        cards.extend(hole);
+        let category = rank(&cards) >> 20;
+        let strength = if self.street == 0 {
+            i32::from(first.max(second)) * 3
+                + i32::from(first.min(second)) * 2
+                + if first == second { 35 } else { 0 }
+                + if hole[0] / 13 == hole[1] / 13 { 9 } else { 0 }
+        } else {
+            (category as i32).min(4) * 21 + i32::from(first.max(second)) * 2 + 12
+        };
+        let roll = dice.pick(100) as i32;
+        let due = self.due();
+        let pot: i32 = self.paid.iter().sum::<i32>() + self.ante;
+        if self.may_raise(chips) && roll < ((strength - 34) / 2).clamp(3, 40) {
+            let target = (self.price + (pot / 2).max(self.bb))
+                .max(self.minimum())
+                .min(self.max_bet(chips));
+            return Move::Raise(target);
+        }
+        let pressure = if due == 0 {
+            0
+        } else {
+            due * 45 / (pot + due).max(1) + due * 25 / chips[self.ids[self.actor]].max(due)
+        };
+        if due > 0 && strength + roll / 2 < 46 + pressure {
+            Move::Fold
+        } else {
+            Move::Call
+        }
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Table {
+    pub ids: Vec<usize>,
+    pub next_button: usize,
+    pub marks: Vec<usize>,
+    pub fee: i32,
+}
+impl Table {
+    fn new(ids: Vec<usize>) -> Self {
+        Self {
+            next_button: ids[0],
+            ids,
+            marks: vec![],
+            fee: 0,
+        }
+    }
+    fn settle_squid(&mut self, hand: &mut Hand, chips: &mut [i32]) {
+        if self.fee == 0 {
+            self.fee = hand.bb;
+        }
+        if hand.main_winners.len() == 1 {
+            let winner = hand.ids[hand.main_winners[0]];
+            if !self.marks.contains(&winner) {
+                self.marks.push(winner);
+            }
+        }
+        if self.marks.len() + 1 != self.ids.len() {
+            return;
+        }
+        let debtor = *self.ids.iter().find(|id| !self.marks.contains(id)).unwrap();
+        let full = self.fee * self.marks.len() as i32;
+        let paid = chips[debtor].min(full);
+        chips[debtor] -= paid;
+        hand.fee = paid;
+        hand.debtor = Some(debtor);
+        for (index, &id) in self.marks.iter().enumerate() {
+            chips[id] += paid / self.marks.len() as i32
+                + i32::from((index as i32) < paid % self.marks.len() as i32);
+        }
+        self.marks.clear();
+        self.fee = 0;
+    }
+}
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Tour {
+    #[serde(default)]
+    pub stats: crate::stats::Totals,
+    pub chips: Vec<i32>,
+    pub tables: Vec<Table>,
+    pub hand: Option<Hand>,
+    pub number: usize,
+    pub squid: bool,
+    pub dice: Dice,
+    pub finish: Option<usize>,
+    pub before: Vec<i32>,
+}
+impl Tour {
+    pub fn new(squid: bool, seed: u64) -> Self {
+        let mut tour = Self {
+            stats: Default::default(),
+            chips: vec![STACK; FIELD],
+            tables: (0..3)
+                .map(|table| Table::new((table * 9..table * 9 + 9).collect()))
+                .collect(),
+            hand: None,
+            number: 0,
+            squid,
+            dice: Dice(seed),
+            finish: None,
+            before: vec![],
+        };
+        tour.next();
+        tour
+    }
+    pub fn level(&self) -> usize {
+        ((self.number - 1) / 6).min(BLINDS.len() - 1)
+    }
+    fn balance(&mut self) {
+        for table in &mut self.tables {
+            let old = table.ids.clone();
+            table.ids.retain(|&id| self.chips[id] > 0);
+            if old != table.ids {
+                table.marks.clear();
+                table.fee = 0;
+            }
+        }
+        self.tables.retain(|table| !table.ids.is_empty());
+        let count = self
+            .chips
+            .iter()
+            .filter(|&&stack| stack > 0)
+            .count()
+            .div_ceil(9);
+        let mut moving = vec![];
+        while self.tables.len() > count {
+            moving.extend(self.tables.pop().unwrap().ids);
+        }
+        for id in moving {
+            let table = self
+                .tables
+                .iter_mut()
+                .min_by_key(|table| table.ids.len())
+                .unwrap();
+            table.ids.push(id);
+            table.marks.clear();
+            table.fee = 0;
+        }
+        loop {
+            let smallest = (0..self.tables.len())
+                .min_by_key(|&idx| self.tables[idx].ids.len())
+                .unwrap();
+            let largest = (0..self.tables.len())
+                .max_by_key(|&idx| self.tables[idx].ids.len())
+                .unwrap();
+            if self.tables[largest].ids.len() <= self.tables[smallest].ids.len() + 1 {
+                break;
+            }
+            let id = self.tables[largest].ids.pop().unwrap();
+            self.tables[smallest].ids.push(id);
+            for index in [smallest, largest] {
+                self.tables[index].marks.clear();
+                self.tables[index].fee = 0;
+            }
+        }
+        let hero = self
+            .tables
+            .iter()
+            .position(|table| table.ids.contains(&0))
+            .unwrap();
+        self.tables.swap(0, hero);
+    }
+    pub fn next(&mut self) {
+        if self.finish.is_some() || self.hand.as_ref().is_some_and(|hand| !hand.done) {
+            return;
+        }
+        self.balance();
+        self.before = self.chips.clone();
+        self.number += 1;
+        let bb = BLINDS[self.level()];
+        for index in (0..self.tables.len()).rev() {
+            let table = &mut self.tables[index];
+            let button = table
+                .ids
+                .iter()
+                .position(|&id| id == table.next_button)
+                .unwrap_or(0);
+            let mut hand = Hand::start(
+                table.ids.clone(),
+                button,
+                bb,
+                &mut self.chips,
+                &mut self.dice,
+            );
+            if index == 0 {
+                self.hand = Some(hand);
+            } else {
+                while !hand.done {
+                    let action = hand.ai(&self.chips, &mut self.dice);
+                    assert!(hand.play(action, &mut self.chips));
+                }
+                if self.squid {
+                    table.settle_squid(&mut hand, &mut self.chips);
+                }
+                Self::button_after(table, &hand, &self.chips);
+            }
+        }
+        if self.hand.as_ref().unwrap().done {
+            self.complete();
+        }
+    }
+    fn button_after(table: &mut Table, hand: &Hand, chips: &[i32]) {
+        if let Some(id) = (1..=hand.ids.len())
+            .map(|step| hand.ids[(hand.button + step) % hand.ids.len()])
+            .find(|&id| chips[id] > 0)
+        {
+            table.next_button = id;
+        }
+    }
+    pub fn play(&mut self, action: Move) -> bool {
+        let hand = self.hand.as_mut().unwrap();
+        if !hand.play(action, &mut self.chips) {
+            return false;
+        }
+        if hand.done {
+            self.complete();
+        }
+        true
+    }
+    fn complete(&mut self) {
+        let hand = self.hand.as_mut().unwrap();
+        if self.squid {
+            self.tables[0].settle_squid(hand, &mut self.chips);
+        }
+        Self::button_after(&mut self.tables[0], hand, &self.chips);
+        if let Some(result) = crate::stats::summarize(hand, self.chips[0] - self.before[0]) {
+            self.stats.add(&result);
+        }
+        let alive = self.chips.iter().filter(|&&stack| stack > 0).count();
+        if self.chips[0] == 0 {
+            self.finish = Some(
+                1 + alive
+                    + (1..FIELD)
+                        .filter(|&id| self.chips[id] == 0 && self.before[id] > self.before[0])
+                        .count(),
+            );
+        } else if alive == 1 {
+            self.finish = Some(1);
+        }
+    }
+}
