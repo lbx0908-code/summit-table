@@ -703,11 +703,27 @@ impl Canvas {
                 if index == hand.button { BRASS } else { PANEL },
             );
             self.label(role_x + 5, y - 37, role, 13, IVORY);
+            if let Some(line) = hand.announcements.iter().rev().find(|line| {
+                line.seat == index
+                    && (line.street == hand.street || Some(*line) == hand.announcements.last())
+            }) {
+                use crate::dealer::Verb::*;
+                let color = match line.verb {
+                    Raise | ThreeBet | Bet => 0xf3bd77,
+                    AllIn | AllInCall | SmallBlind | BigBlind => 0xff937e,
+                    Call => 0x97d8cd,
+                    _ => 0xbacac7,
+                };
+                let label = line.label(view.zh);
+                let size = if self.width(&label, 14) > 118 { 12 } else { 14 };
+                self.rect((x - 61) as f32, (y + 25) as f32, 122., 19., 0x0e2027);
+                self.center(x, y + 25, &label, size, color);
+            }
             let name = if id == 0 { tr("YOU", "你") } else { NAMES[id] };
             self.center(
                 x + 20,
                 y - 14,
-                &format!("{name}{}", if marked { " ◆" } else { "" }),
+                &format!("{} {name}{}", index + 1, if marked { " ◆" } else { "" }),
                 14,
                 if hand.live[index] { IVORY } else { MUTE },
             );
@@ -851,7 +867,20 @@ impl Canvas {
                     )
                 })
                 .unwrap_or_else(|| tr("Blinds and ante posted", "盲注和前注已投入底池").into());
-            self.center(320, 383, &last, 14, MUTE);
+            let line = hand
+                .announcements
+                .last()
+                .map(|line| {
+                    format!(
+                        "{} {}   ·   {}    {}",
+                        tr("Seat", "座位"),
+                        line.seat + 1,
+                        NAMES[hand.ids[line.seat]],
+                        line.label(view.zh)
+                    )
+                })
+                .unwrap_or(last);
+            self.center(320, 383, &line, 16, GOLD);
             let options = [
                 tr("Fold", "弃牌"),
                 if hand.ids[hand.actor] == 0 && hand.due() >= tour.chips[0] {

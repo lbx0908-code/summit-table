@@ -31,7 +31,15 @@ Install stable Rust, CMake, libclang and Python 3.11+. On macOS use Xcode Comman
 - `./scripts/dev.sh package aarch64-apple-darwin x86_64-apple-darwin` packages both Mac architectures on a Mac with those rustup targets installed.
 - `./scripts/dev.sh package x86_64-pc-windows-msvc` packages Windows from a Windows build host.
 
-Packages are written to `dist/`. `.github/workflows/store-ci.yml` builds each supported platform. A push to `main` publishes to the development channel. Tag `v0.4.0` on a commit on `main` for this stable release. Check the matching Actions run and the Store release and install endpoints before announcing availability. Handheld display readability, physical input, standby and the launcher save path need device verification.
+Packages are written to `dist/`. `.github/workflows/store-ci.yml` builds each supported platform. A push to `main` publishes to the development channel. The release tag for this version is `v0.5.2`. Check the matching Actions run and Store endpoints before announcing availability.
+
+## Tournament opponents and dealer
+
+The bots estimate equity from public board cards, their own pocket cards and observed betting. The preflop selection accounts for position, prior callers, raises and stack depth. Calling decisions use eligible pots, estimated ranges and tournament risk. Heads-up river calls enumerate every legal opponent holding. Other streets use weighted samples. These are heuristics with targeted hand-history tests. A measured professional win rate would require testing against independent players or a benchmark.
+
+The regression suite replays two no-limit hands from day five of the 2023 Poker Players Championship. In [hand 2](https://github.com/uoftcprg/phh-dataset/blob/main/data/wsop/2023/43/5/00-08-38.phh), James Obst folded Q♠4♠ to Matthew Ashton's four-bet. In [hand 3](https://github.com/uoftcprg/phh-dataset/blob/main/data/wsop/2023/43/5/00-15-36.phh), Talal Shakerchi folded T♠2♦ to a river raise. The multiway sizing and range assumptions draw on [GTO Wizard's multiway analysis](https://blog.gtowizard.com/10-tips-multiway-pots-in-poker/).
+
+Colored seat labels show each player's action and amount. The action line below the table identifies the most recent player and wager. Press X to mute table sounds.
 
 ## Player statistics
 

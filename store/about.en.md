@@ -1,5 +1,7 @@
 # Summit Table
 
+Each seat displays its last action and chip amount. The text below the table identifies the most recent player and action. Press X to toggle table sounds. Opponents reassess their holdings on every street using position, betting history, estimated opponent ranges and the price of a call.
+
 Follow each seat's position as the button moves. At showdown every live hand appears on the table with the board, highlighted winner and your chip result. Calls, raises, pushes and payouts use recordings of clay and ceramic poker chips. Press A to continue and X to toggle sound.
 
 Sit down with 60,000 chips in a 27-player freezeout. Three tables play one hand each per round. Tables rebalance as players bust, nine seats take the final table and two play heads-up for the title.

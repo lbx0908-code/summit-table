@@ -1,9 +1,11 @@
 mod audio;
 mod broadcast;
+mod dealer;
 mod poker;
 mod profile;
 mod screen;
 mod stats;
+mod strategy;
 #[cfg(test)]
 mod tests;
 use audio::{Audio, Cue};
@@ -279,6 +281,24 @@ fn capture(dir: &Path, frames: Option<&Path>) -> std::io::Result<()> {
     view.page = Page::Rules;
     canvas.draw(&profile, &view, 0);
     save(&canvas, "rules.png");
+    {
+        let mut demo = Profile::default();
+        demo.start(true, 0, 810);
+        let table = demo.tour.as_mut().unwrap();
+        for action in [
+            Move::Raise(1000),
+            Move::Call,
+            Move::Fold,
+            Move::Raise(3400),
+            Move::Call,
+        ] {
+            assert!(table.play(action));
+        }
+        view.page = Page::Table;
+        view.show.reset_clock(table);
+        canvas.draw(&demo, &view, 0);
+        save(&canvas, "action-calls.png");
+    }
     profile.start(true, 0, 3782);
     let tour = profile.tour.as_mut().unwrap();
     for _ in 0..200 {

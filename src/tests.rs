@@ -105,6 +105,173 @@ fn score(text: &str) -> u32 {
     rank(&text.split_whitespace().map(card).collect::<Vec<_>>())
 }
 #[test]
+fn weak_hand_folds_after_multiple_entries_and_after_missing_flop() {
+    let mut stacks = vec![60_000; 5];
+    let mut hand = Hand::start(vec![0, 1, 2, 3, 4], 0, 400, &mut stacks, &mut Dice(713));
+    assert!(hand.play(Move::Call, &mut stacks));
+    assert!(hand.play(Move::Call, &mut stacks));
+    hand.hole[hand.actor] = ["7c", "2d"].map(card);
+    for seed in 1..=128 {
+        assert!(matches!(hand.ai(&stacks, &mut Dice(seed)), Move::Fold));
+    }
+    assert!(hand.play(Move::Call, &mut stacks));
+    assert!(hand.play(Move::Call, &mut stacks));
+    assert!(hand.play(Move::Call, &mut stacks));
+    hand.board = ["Ah", "Ks", "Qd", "9c", "Tc"].map(card);
+    let raiser = hand.actor;
+    let max = hand.max_bet(&stacks);
+    assert!(hand.play(Move::Raise(max), &mut stacks));
+    assert_ne!(hand.actor, raiser);
+    hand.hole[hand.actor] = ["7c", "2d"].map(card);
+    for seed in 1..=128 {
+        assert!(matches!(hand.ai(&stacks, &mut Dice(seed)), Move::Fold));
+    }
+}
+#[test]
+fn heads_up_river_respects_price_and_never_uses_hidden_cards() {
+    let mut stacks = vec![50_000; 2];
+    let mut hand = Hand::start(vec![0, 1], 0, 400, &mut stacks, &mut Dice(4));
+    hand.street = 3;
+    hand.actor = 1;
+    hand.board = ["Ah", "Kd", "Qc", "Js", "2d"].map(card);
+    hand.hole[1] = ["8c", "3d"].map(card);
+    hand.bets = vec![18_000, 0];
+    hand.paid = vec![20_000, 2_000];
+    hand.price = 18_000;
+    stacks[0] = 0;
+    stacks[1] = 18_000;
+    for seed in 1..=16 {
+        assert!(matches!(hand.ai(&stacks, &mut Dice(seed)), Move::Fold));
+        hand.hole[0] = ["Ts", "Td"].map(card);
+        assert!(matches!(hand.ai(&stacks, &mut Dice(seed)), Move::Fold));
+    }
+    hand.hole[1] = ["Th", "5c"].map(card);
+    assert!(matches!(hand.ai(&stacks, &mut Dice(99)), Move::Call));
+    hand.board = ["Ah", "Kh", "Qh", "Jh", "Th"].map(card);
+    hand.hole[1] = ["7s", "2c"].map(card);
+    assert!(matches!(hand.ai(&stacks, &mut Dice(99)), Move::Call));
+}
+#[test]
+fn three_handed_queens_continue_against_shorter_stacks_four_bet_shove() {
+    let mut stacks = vec![50_000, 90_000, 15_000];
+    let mut hand = Hand::start(vec![0, 1, 2], 0, 400, &mut stacks, &mut Dice(23));
+    assert!(hand.play(Move::Raise(900), &mut stacks));
+    assert!(hand.play(Move::Raise(2600), &mut stacks));
+    hand.hole[2] = ["2s", "2d"].map(card);
+    let target = hand.max_bet(&stacks);
+    assert!(hand.play(Move::Raise(target), &mut stacks));
+    assert!(hand.play(Move::Fold, &mut stacks));
+    assert_eq!(hand.actor, 1);
+    hand.hole[1] = ["Qs", "Qh"].map(card);
+    for seed in 1..=64 {
+        assert!(matches!(hand.ai(&stacks, &mut Dice(seed)), Move::Call));
+    }
+}
+#[test]
+fn wsop_2023_ppc_hand_two_obst_folds_suited_queen_four_to_four_bet() {
+    let mut chips = vec![3775000, 5110000, 8935000, 4545000, 7340000];
+    let mut hand = Hand::start(vec![0, 1, 2, 3, 4], 4, 80000, &mut chips, &mut Dice(73));
+    chips[1] -= 40000;
+    hand.ante += 40000;
+    for action in [
+        Move::Raise(170000),
+        Move::Fold,
+        Move::Call,
+        Move::Fold,
+        Move::Raise(875000),
+        Move::Fold,
+        Move::Raise(4990000),
+    ] {
+        assert!(hand.play(action, &mut chips));
+    }
+    assert_eq!(hand.actor, 1);
+    hand.hole[1] = ["Qs", "4s"].map(card);
+    for seed in 1..=64 {
+        assert!(matches!(hand.ai(&chips, &mut Dice(seed)), Move::Fold));
+    }
+}
+#[test]
+fn wsop_2023_ppc_hand_three_shakerchi_folds_ten_deuce_to_river_raise() {
+    let mut chips = vec![4100000, 8775000, 4550000, 8525000, 3750000];
+    let mut hand = Hand::start(vec![0, 1, 2, 3, 4], 4, 100000, &mut chips, &mut Dice(93));
+    chips[1] -= 50000;
+    hand.ante += 50000;
+    hand.hole[1] = ["Ts", "2d"].map(card);
+    hand.board = ["Th", "8c", "5d", "9d", "Jd"].map(card);
+    for action in [
+        Move::Fold,
+        Move::Fold,
+        Move::Raise(200000),
+        Move::Fold,
+        Move::Call,
+        Move::Call,
+        Move::Raise(175000),
+        Move::Call,
+        Move::Call,
+        Move::Call,
+        Move::Raise(225000),
+        Move::Raise(700000),
+    ] {
+        assert!(hand.play(action, &mut chips));
+    }
+    assert_eq!((hand.actor, hand.street, hand.due()), (1, 3, 475000));
+    assert!(matches!(hand.ai(&chips, &mut Dice(7)), Move::Fold));
+}
+#[test]
+fn hidden_runouts_and_pockets_do_not_change_a_flop_decision() {
+    let mut stacks = vec![40_000; 3];
+    let mut hand = Hand::start(vec![0, 1, 2], 0, 400, &mut stacks, &mut Dice(24));
+    while hand.street == 0 {
+        assert!(hand.play(Move::Call, &mut stacks));
+    }
+    let mut alternate = hand.clone();
+    alternate.board.swap(3, 4);
+    for seat in 0..3 {
+        if seat != hand.actor {
+            alternate.hole[seat] = ["As", "Ad"].map(card);
+        }
+    }
+    for seed in 0..16 {
+        assert_eq!(
+            serde_json::to_string(&hand.ai(&stacks, &mut Dice(seed))).unwrap(),
+            serde_json::to_string(&alternate.ai(&stacks, &mut Dice(seed))).unwrap()
+        );
+    }
+}
+#[test]
+fn table_labels_identify_the_actor_action_and_amount() {
+    use dealer::{Announcement, Verb};
+    let mut stacks = vec![30_000; 3];
+    let mut hand = Hand::start(vec![0, 1, 2], 0, 400, &mut stacks, &mut Dice(21));
+    hand.play(Move::Raise(1000), &mut stacks);
+    hand.play(Move::Raise(3000), &mut stacks);
+    hand.play(Move::Call, &mut stacks);
+    assert_eq!(hand.announcements[1].verb, Verb::ThreeBet);
+    assert_eq!(hand.announcements[1].amount, 3000);
+    assert_eq!(hand.announcements[2].verb, Verb::Call);
+    assert_eq!(hand.announcements[2].amount, 2600);
+    let line = Announcement {
+        seat: 2,
+        street: 1,
+        verb: Verb::AllIn,
+        amount: 10_000,
+    };
+    assert_eq!(line.label(false), "ALL IN 10,000");
+    assert_eq!(hand.announcements[1].seat, 1);
+    assert_eq!(hand.announcements[1].label(true), "3-BET 至 3,000");
+    assert_eq!(hand.announcements[2].label(true), "跟注 2,600");
+    assert_eq!(line.label(true), "全下 10,000");
+    assert_eq!(
+        Announcement {
+            verb: Verb::Check,
+            amount: 0,
+            ..line
+        }
+        .label(true),
+        "过牌"
+    );
+}
+#[test]
 fn seat_roles_rotate_and_heads_up_blinds_match_posting() {
     for size in 2..=9 {
         for button in 0..size {

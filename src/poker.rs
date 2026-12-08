@@ -134,6 +134,8 @@ pub struct Pot {
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Hand {
     #[serde(default)]
+    pub announcements: Vec<crate::dealer::Announcement>,
+    #[serde(default)]
     pub decisions: Option<Vec<crate::stats::Decision>>,
     #[serde(default)]
     pub all_ins: Vec<AllIn>,
@@ -177,6 +179,7 @@ impl Hand {
         }
         let offset = size * 2;
         let mut hand = Self {
+            announcements: vec![],
             decisions: Some(Vec::new()),
             all_ins: vec![],
             pots: vec![],
@@ -284,6 +287,7 @@ impl Hand {
         }
         let seat = self.actor;
         let before = self.bets[seat];
+        let old_price = self.price;
         let can_raise = self.may_raise(chips);
         match action {
             Move::Fold => self.live[seat] = false,
@@ -311,6 +315,7 @@ impl Hand {
             }
         }
         let added = self.bets[seat] - before;
+        let mut line = crate::dealer::Announcement::action(self, action, added, old_price);
         if let Some(log) = &mut self.decisions {
             log.push(crate::stats::Decision {
                 street: self.street,
@@ -333,7 +338,9 @@ impl Hand {
                 street: self.street,
                 total: self.bets[seat],
             });
+            line = crate::dealer::Announcement::all_in(*self.all_ins.last().unwrap());
         }
+        self.announcements.push(line);
         self.last = Some((self.ids[seat], action, added));
         self.pending[seat] = false;
         self.faced[seat] = self.price;
@@ -444,39 +451,7 @@ impl Hand {
         self.done = true;
     }
     pub fn ai(&self, chips: &[i32], dice: &mut Dice) -> Move {
-        let hole = self.hole[self.actor];
-        let first = hole[0] % 13 + 2;
-        let second = hole[1] % 13 + 2;
-        let mut cards = self.board[..self.visible()].to_vec();
-        cards.extend(hole);
-        let category = rank(&cards) >> 20;
-        let strength = if self.street == 0 {
-            i32::from(first.max(second)) * 3
-                + i32::from(first.min(second)) * 2
-                + if first == second { 35 } else { 0 }
-                + if hole[0] / 13 == hole[1] / 13 { 9 } else { 0 }
-        } else {
-            (category as i32).min(4) * 21 + i32::from(first.max(second)) * 2 + 12
-        };
-        let roll = dice.pick(100) as i32;
-        let due = self.due();
-        let pot: i32 = self.paid.iter().sum::<i32>() + self.ante;
-        if self.may_raise(chips) && roll < ((strength - 34) / 2).clamp(3, 40) {
-            let target = (self.price + (pot / 2).max(self.bb))
-                .max(self.minimum())
-                .min(self.max_bet(chips));
-            return Move::Raise(target);
-        }
-        let pressure = if due == 0 {
-            0
-        } else {
-            due * 45 / (pot + due).max(1) + due * 25 / chips[self.ids[self.actor]].max(due)
-        };
-        if due > 0 && strength + roll / 2 < 46 + pressure {
-            Move::Fold
-        } else {
-            Move::Call
-        }
+        crate::strategy::decide(self, chips, dice)
     }
 }
 
