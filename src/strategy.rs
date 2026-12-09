@@ -333,12 +333,13 @@ pub fn decide(hand: &Hand, chips: &[i32], dice: &mut Dice) -> Move {
     let deep = stack > 12 * hand.bb;
     let large = cost > 0 && (cost >= stack / 2 || cost >= 8 * hand.bb);
     let raised_pre = hand.price > hand.bb;
+    let loose = hand.ids[seat] % 3;
     if pre {
         let minimum = if !raised_pre {
             (if early {
                 64
             } else if late {
-                49
+                46
             } else {
                 56
             }) + callers.min(3) as i32 * 3
@@ -353,20 +354,26 @@ pub fn decide(hand: &Hand, chips: &[i32], dice: &mut Dice) -> Move {
         } else {
             (if late { 59 } else { 63 }) + callers.saturating_sub(1).min(3) as i32 * 3
         };
-        if cost > 0 && value < minimum && (deep || cost >= stack / 4 || value < 48) {
+        let steal = late
+            && callers == 0
+            && !raised_pre
+            && !large
+            && value >= 38
+            && dice.pick(100) < [17, 30, 43][loose];
+        if cost > 0 && value < minimum && !steal && (deep || cost >= stack / 4 || value < 48) {
             return Move::Fold;
         }
         if !raised_pre
             && !large
             && hand.may_raise(chips)
-            && value >= minimum + if callers > 0 { 6 } else { 0 }
+            && (steal || value >= minimum + if callers > 0 { 5 } else { 0 })
         {
             let size = if !deep && value >= 66 && stack <= 10 * hand.bb {
                 hand.max_bet(chips)
             } else {
-                hand.bb * (5 + callers as i32 * 2) / 2
+                hand.bb * ([4, 5, 6][dice.pick(3)] + callers as i32 * 2) / 2
             };
-            return Move::Raise(size.max(hand.minimum()).min(hand.max_bet(chips)));
+            return Move::Raise(hand.raise_target(size, chips));
         }
         if cost == 0 && value < 65 {
             return Move::Call;
@@ -382,36 +389,101 @@ pub fn decide(hand: &Hand, chips: &[i32], dice: &mut Dice) -> Move {
     let (share, pot) = equity(hand, cost, trials, dice);
     let required = cost as f64 / pot.max(1) as f64;
     let exposed = cost as f64 / stack.max(1) as f64;
-    let risk = (if live > 2 { 0.025 } else { 0.008 }) + exposed * 0.065;
+    let risk = (if live > 2 { 0.022 } else { 0.004 }) + exposed * 0.055;
     let locked =
         hand.street == 3 && rank(&hand.board) >> 20 == 8 && rank(&hand.board) & 0xf0000 == 14 << 16;
-    if cost > 0 && !locked && share < required + risk {
+    let hole = hand.hole[seat];
+    let board = &hand.board[..hand.visible()];
+    let mut mask = 0u16;
+    let mut suits = [0; 4];
+    for &card in board.iter().chain(hole.iter()) {
+        mask |= 1 << (card % 13 + 1);
+        suits[(card / 13) as usize] += 1;
+    }
+    if mask & (1 << 13) != 0 {
+        mask |= 1;
+    }
+    let suit_draw = hole.iter().any(|card| suits[(card / 13) as usize] == 4);
+    let connected = (0..=9).any(|offset| {
+        let window = 31 << offset;
+        (mask & window).count_ones() == 4
+            && hole.iter().any(|card| {
+                !board.iter().any(|shared| shared % 13 == card % 13)
+                    && window & (1 << (card % 13 + 1)) != 0
+            })
+    });
+    let draw = !pre && hand.street < 3 && (suit_draw || connected);
+    let blocker = hole.iter().any(|card| {
+        card % 13 == 12
+            && board
+                .iter()
+                .filter(|shared| *shared / 13 == card / 13)
+                .count()
+                >= 3
+    });
+    let opponents_can_fold = (0..hand.ids.len())
+        .filter(|&other| other != seat && hand.live[other])
+        .all(|other| chips[hand.ids[other]] > 0);
+    let can_raise = hand.may_raise(chips);
+    let semi_raise = draw
+        && can_raise
+        && opponents_can_fold
+        && live == 2
+        && cost > 0
+        && !large
+        && share >= required + 0.04
+        && share < 0.57
+        && dice.pick(100) < [12, 21, 30][loose];
+    if cost > 0 && !locked && share < required + risk && !semi_raise {
         return Move::Fold;
     }
-    let can_raise = hand.may_raise(chips);
     let value_threshold = if large {
-        0.76
+        0.73
     } else if live > 2 {
-        0.64
+        0.59
     } else {
-        0.60
+        0.55
+    };
+    let checked_to = hand
+        .decisions
+        .as_deref()
+        .unwrap_or(&[])
+        .iter()
+        .any(|action| {
+            action.street == hand.street
+                && action.id != hand.ids[seat]
+                && matches!(action.action, Move::Call)
+                && action.paid == 0
+        });
+    let can_probe = late || checked_to;
+    let frequency = if draw {
+        [29, 43, 58][loose]
+    } else if blocker {
+        [22, 34, 48][loose]
+    } else {
+        [12, 21, 31][loose]
     };
     let bluff = !pre
-        && live == 2
         && cost == 0
-        && late
-        && share > 0.21
-        && share < 0.44
-        && dice.pick(100) < 15;
-    if can_raise && !locked && (share > value_threshold || bluff) {
+        && opponents_can_fold
+        && (live == 2 || live == 3 && draw)
+        && (draw || can_probe && (blocker || share > 0.12))
+        && share < value_threshold
+        && dice.pick(100) < if live == 3 { frequency / 2 } else { frequency };
+    if can_raise && !locked && (share > value_threshold || bluff || semi_raise) {
+        let size = if hand.street == 3 && live == 2 && (blocker || share > 0.83) {
+            [0.75, 1.0, 1.25][dice.pick(3)]
+        } else if live > 2 {
+            [0.33, 0.42, 0.60][dice.pick(3)]
+        } else {
+            [0.35, 0.60, 0.85][dice.pick(3)]
+        };
         let increment = if pre {
             (hand.price * 2).max(hand.bb * 2)
         } else {
-            ((pot as f64 * if live > 2 { 0.38 } else { 0.52 }) as i32).max(hand.bb)
+            ((pot as f64 * size) as i32).max(hand.bb)
         };
-        let target = (hand.price + increment)
-            .max(hand.minimum())
-            .min(hand.max_bet(chips));
+        let target = hand.raise_target(hand.price + increment, chips);
         return Move::Raise(target);
     }
     Move::Call

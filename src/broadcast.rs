@@ -50,9 +50,9 @@ impl Broadcast {
         let hand = tour.hand.as_ref().unwrap();
         let id = hand.ids[hand.actor];
         let pressure = (hand.due() as f32 / tour.chips[id].max(1) as f32).min(1.);
-        self.budget = 0.75
-            + ((id * 73 + tour.number * 29 + hand.street * 47) % 126) as f32 / 100.
-            + pressure * 1.5;
+        self.budget = 0.50
+            + ((id * 73 + tour.number * 29 + hand.street * 47) % 91) as f32 / 100.
+            + pressure * 1.2;
         self.think = 0.;
     }
     pub fn complete(tour: &Tour) -> VecDeque<Shot> {

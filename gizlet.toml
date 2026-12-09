@@ -1,6 +1,6 @@
 id = "games.summit-table.championship"
 name = "Summit Table"
-version = "0.5.2"
+version = "0.6.0"
 kind = "app"
 category = "game"
 subcategories = ["strategy", "simulation"]

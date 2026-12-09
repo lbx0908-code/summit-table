@@ -4,6 +4,20 @@ use tiny_skia::{FilterQuality, PixmapPaint};
 const CORAL: u32 = 0xeb8a74;
 const BLUE: u32 = 0x7ad6cd;
 impl Canvas {
+    pub(super) fn dim_portrait(&mut self, x: i32, y: i32, size: i32) {
+        let stride = self.pixels.width() as usize;
+        let pixels = self.pixels.data_mut();
+        for row in y..y + size {
+            for col in x..x + size {
+                let offset = (row as usize * stride + col as usize) * 4;
+                let gray = ((pixels[offset] as u16
+                    + 2 * pixels[offset + 1] as u16
+                    + pixels[offset + 2] as u16)
+                    / 11) as u8;
+                pixels[offset..offset + 3].fill(gray);
+            }
+        }
+    }
     pub(super) fn portrait(&mut self, id: usize, x: i32, y: i32, size: i32) {
         let portrait = &self.portraits[id];
         let scale = size as f32 / portrait.width() as f32;

@@ -484,8 +484,8 @@ impl Canvas {
                         320,
                         238,
                         tr(
-                            "← / →   one blind      ↑ / ↓   ten blinds",
-                            "← / →  一档大盲      ↑ / ↓  十档大盲",
+                            "← / →   100 chips      ↑ / ↓   one big blind",
+                            "← / →  调整 100 筹码      ↑ / ↓  一个大盲",
                         ),
                         16,
                         IVORY,
@@ -515,8 +515,8 @@ impl Canvas {
                     (
                         tr("Blinds and tables", "盲注与并桌"),
                         tr(
-                            "Six hands per level. Big blind posts a big-blind ante.",
-                            "每六手升盲，大盲位缴一份大盲前注，余九人进决赛桌。",
+                            "Blinds rise every four hands. Chip denomination: 100.",
+                            "每四手升盲，最小筹码为 100，余九人进决赛桌。",
                         ),
                     ),
                     (
@@ -641,7 +641,11 @@ impl Canvas {
             &format!(
                 "LV {:02}   {} / {}",
                 tour.level() + 1,
-                money(hand.bb / 2),
+                money(if hand.chip_unit == 1 {
+                    hand.bb / 2
+                } else {
+                    crate::poker::small_blind(hand.bb)
+                }),
                 money(hand.bb)
             ),
             15,
@@ -674,13 +678,15 @@ impl Canvas {
             let id = hand.ids[index];
             let (x, y) = seat_position(hand, index);
             let active = !hand.done && hand.actor == index;
+            let out = hand.done && tour.chips[id] == 0;
+            let lit = hand.live[index] && !out;
             let marked = tour.tables[0].marks.contains(&id);
             let edge = if active {
                 GOLD
-            } else if marked {
-                0x65c8b6
+            } else if lit {
+                0xa2e6ca
             } else {
-                EDGE
+                0x38434a
             };
             self.rect((x - 62) as f32, (y - 20) as f32, 124., 45., edge);
             self.rect(
@@ -688,10 +694,19 @@ impl Canvas {
                 (y - 19) as f32,
                 122.,
                 43.,
-                if active { 0x3a342b } else { DEEP },
+                if active {
+                    0xf1cf83
+                } else if lit {
+                    0x98d5bf
+                } else {
+                    0x172028
+                },
             );
             self.portrait(id, x - 60, y - 18, 40);
             self.flag(id, x - 59, y + 11, 16);
+            if !lit {
+                self.dim_portrait(x - 60, y - 18, 40);
+            }
             let role = crate::stats::position(hand.ids.len(), hand.button, index, view.zh);
             let role_width = self.width(role, 13) + 10;
             let role_x = if id == 0 { x + 62 - role_width } else { x - 62 };
@@ -725,16 +740,18 @@ impl Canvas {
                 y - 14,
                 &format!("{} {name}{}", index + 1, if marked { " ◆" } else { "" }),
                 14,
-                if hand.live[index] { IVORY } else { MUTE },
+                if lit { NIGHT } else { 0x9da9ad },
             );
-            let stack = if !hand.done && hand.live[index] && tour.chips[id] == 0 {
+            let stack = if out {
+                tr("OUT", "已淘汰").into()
+            } else if !hand.done && hand.live[index] && tour.chips[id] == 0 {
                 "ALL IN".into()
-            } else if !hand.live[index] && !hand.done {
-                tr("Fold", "弃牌").into()
+            } else if !hand.live[index] {
+                tr("Folded", "已弃牌").into()
             } else {
                 money(tour.chips[id])
             };
-            self.center(x + 20, y + 3, &stack, 14, if active { GOLD } else { MUTE });
+            self.center(x + 20, y + 3, &stack, 14, if lit { NIGHT } else { MUTE });
             if active && id != 0 {
                 self.rect(
                     (x - 61) as f32,

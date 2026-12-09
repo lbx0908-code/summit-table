@@ -334,16 +334,24 @@ impl Canvas {
             };
             let id = hand.ids[seat];
             let live = hand.live[seat];
+            let out = settled && tour.chips[id] == 0;
+            let lit = live && !out;
             let winner = settled && hand.main_winners.contains(&seat);
             let edge = if winner {
                 GOLD
-            } else if live {
+            } else if lit {
                 BLUE_INK
             } else {
                 EDGE
             };
             self.rect((x - 59) as f32, (y - 29) as f32, 118., 69., edge);
-            self.rect((x - 58) as f32, (y - 28) as f32, 116., 67., DEEP);
+            self.rect(
+                (x - 58) as f32,
+                (y - 28) as f32,
+                116.,
+                67.,
+                if lit { 0x98d5bf } else { 0x172028 },
+            );
             let name = if id == 0 { tr("You", "你") } else { NAMES[id] };
             self.center(
                 x,
@@ -353,13 +361,15 @@ impl Canvas {
                     position(hand.ids.len(), hand.button, seat, view.zh)
                 ),
                 13,
-                if live { IVORY } else { MUTE },
+                if lit { NIGHT } else { MUTE },
             );
             if live {
                 for (index, &card) in hand.hole[seat].iter().enumerate() {
                     self.card(x - 35 + index as i32 * 36, y - 8, Some(card), 32, 33);
                 }
-                let value = if settled && hand.won[seat] > 0 {
+                let value = if out {
+                    tr("OUT", "已淘汰").into()
+                } else if settled && hand.won[seat] > 0 {
                     format!("+{}", money(hand.won[seat]))
                 } else if settled {
                     let (_, score) = best_five(hand, seat);
@@ -378,9 +388,19 @@ impl Canvas {
                 } else {
                     String::new()
                 };
-                self.center(x, y + 24, &value, 12, if winner { GOLD } else { MUTE });
+                self.center(x, y + 24, &value, 12, if lit { NIGHT } else { MUTE });
             } else {
-                self.center(x, y - 1, tr("Folded", "已弃牌"), 14, MUTE);
+                self.center(
+                    x,
+                    y - 1,
+                    if out {
+                        tr("OUT", "已淘汰")
+                    } else {
+                        tr("Folded", "已弃牌")
+                    },
+                    14,
+                    MUTE,
+                );
             }
         }
         self.center(

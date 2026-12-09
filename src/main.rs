@@ -222,14 +222,14 @@ fn turn(view: &mut View, profile: &mut Profile, key: Button) -> bool {
             let tour = profile.tour.as_mut().unwrap();
             let hand = tour.hand.as_ref().unwrap();
             let max = hand.max_bet(&tour.chips);
-            let steps = match key {
-                Right => 1,
-                Left => -1,
-                Up => 10,
-                Down => -10,
+            let change = match key {
+                Right => poker::CHIP,
+                Left => -poker::CHIP,
+                Up => hand.bb,
+                Down => -hand.bb,
                 _ => 0,
             };
-            view.amount = (view.amount + steps * hand.bb).clamp(hand.minimum().min(max), max);
+            view.amount = (view.amount + change).clamp(hand.minimum().min(max), max);
             if key == A {
                 if view.amount == max {
                     view.pending = Some(Move::Raise(view.amount));

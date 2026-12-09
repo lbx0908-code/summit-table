@@ -2,9 +2,44 @@ use serde::{Deserialize, Serialize};
 
 pub const FIELD: usize = 27;
 pub const STACK: i32 = 60000;
+pub const CHIP: i32 = 100;
+fn legacy_unit() -> i32 {
+    1
+}
+pub fn small_blind(bb: i32) -> i32 {
+    (bb / 2 / CHIP * CHIP).max(CHIP)
+}
+fn convert_stacks(stacks: &mut [i32]) {
+    let original = stacks.to_vec();
+    let total = original.iter().sum::<i32>();
+    for stack in stacks.iter_mut().filter(|stack| **stack > 0) {
+        *stack = (*stack / CHIP).max(1) * CHIP;
+    }
+    let mut difference = total - stacks.iter().sum::<i32>();
+    while difference >= CHIP {
+        let seat = (0..stacks.len())
+            .filter(|&seat| original[seat] > 0)
+            .max_by_key(|&seat| original[seat] - stacks[seat])
+            .unwrap();
+        stacks[seat] += CHIP;
+        difference -= CHIP;
+    }
+    while difference <= -CHIP {
+        let seat = (0..stacks.len())
+            .filter(|&seat| stacks[seat] > CHIP)
+            .max_by_key(|&seat| stacks[seat] - original[seat])
+            .unwrap();
+        stacks[seat] -= CHIP;
+        difference += CHIP;
+    }
+}
+fn split_share(pot: i32, seats: usize, index: usize, unit: i32) -> i32 {
+    let count = pot / unit;
+    unit * (count / seats as i32 + i32::from((index as i32) < count % seats as i32))
+}
 pub const BLINDS: &[i32] = &[
-    400, 600, 1000, 1500, 2000, 3000, 4000, 6000, 8000, 12000, 16000, 24000, 40000, 60000, 100000,
-    160000,
+    400, 800, 1200, 2000, 3200, 5000, 8000, 12000, 20000, 32000, 50000, 80000, 120000, 200000,
+    320000, 500000, 800000, 1620000,
 ];
 pub const NAMES: [&str; FIELD] = [
     "YOU", "Vega", "Sable", "Rio", "Noor", "Alba", "Wolf", "Juno", "Cruz", "Jade", "Kai", "Rose",
@@ -133,6 +168,8 @@ pub struct Pot {
 }
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Hand {
+    #[serde(default = "legacy_unit")]
+    pub chip_unit: i32,
     #[serde(default)]
     pub announcements: Vec<crate::dealer::Announcement>,
     #[serde(default)]
@@ -179,6 +216,7 @@ impl Hand {
         }
         let offset = size * 2;
         let mut hand = Self {
+            chip_unit: CHIP,
             announcements: vec![],
             decisions: Some(Vec::new()),
             all_ins: vec![],
@@ -220,7 +258,7 @@ impl Hand {
             (button + 1) % size
         };
         let big = (small + 1) % size;
-        hand.pay(small, bb / 2, chips, true);
+        hand.pay(small, small_blind(bb), chips, true);
         hand.pay(big, bb, chips, true);
         hand.ante = bb.min(chips[hand.ids[big]]);
         chips[hand.ids[big]] -= hand.ante;
@@ -263,6 +301,12 @@ impl Hand {
     pub fn max_bet(&self, chips: &[i32]) -> i32 {
         self.bets[self.actor] + chips[self.ids[self.actor]]
     }
+    pub fn raise_target(&self, desired: i32, chips: &[i32]) -> i32 {
+        let unit = self.chip_unit;
+        ((desired + unit / 2) / unit * unit)
+            .max(self.minimum())
+            .min(self.max_bet(chips))
+    }
     pub fn minimum(&self) -> i32 {
         if self.price < self.bb {
             self.bb
@@ -295,6 +339,7 @@ impl Hand {
             Move::Raise(target) => {
                 let max = self.max_bet(chips);
                 if !self.may_raise(chips)
+                    || target % self.chip_unit != 0
                     || target > max
                     || target <= self.price
                     || (target < self.minimum() && target != max)
@@ -392,6 +437,7 @@ impl Hand {
             })
             .collect();
         let mut lower = 0;
+        let mut amounts = Vec::new();
         for upper in levels.into_iter().filter(|&level| level > 0) {
             let involved: Vec<_> = (0..self.ids.len())
                 .filter(|&seat| self.paid[seat] >= upper)
@@ -431,21 +477,21 @@ impl Hand {
             {
                 self.pots.push(Pot {
                     eligible,
-                    shares: vec![],
+                    shares: winners.iter().map(|&seat| (seat, 0)).collect(),
                     refund,
                 });
+                amounts.push(0);
             }
-            let pool = self.pots.last_mut().unwrap();
-            for (index, &seat) in winners.iter().enumerate() {
-                let share = pot / winners.len() as i32
-                    + i32::from((index as i32) < pot % winners.len() as i32);
+            *amounts.last_mut().unwrap() += pot;
+        }
+        for (pool, pot) in self.pots.iter_mut().zip(amounts) {
+            let count = pool.shares.len();
+            for (index, (seat, award)) in pool.shares.iter_mut().enumerate() {
+                let seat = *seat;
+                let share = split_share(pot, count, index, self.chip_unit);
+                *award = share;
                 self.won[seat] += share;
                 chips[self.ids[seat]] += share;
-                if let Some((_, total)) = pool.shares.iter_mut().find(|(index, _)| *index == seat) {
-                    *total += share;
-                } else {
-                    pool.shares.push((seat, share));
-                }
             }
         }
         self.done = true;
@@ -491,8 +537,7 @@ impl Table {
         hand.fee = paid;
         hand.debtor = Some(debtor);
         for (index, &id) in self.marks.iter().enumerate() {
-            chips[id] += paid / self.marks.len() as i32
-                + i32::from((index as i32) < paid % self.marks.len() as i32);
+            chips[id] += split_share(paid, self.marks.len(), index, hand.chip_unit);
         }
         self.marks.clear();
         self.fee = 0;
@@ -530,7 +575,7 @@ impl Tour {
         tour
     }
     pub fn level(&self) -> usize {
-        ((self.number - 1) / 6).min(BLINDS.len() - 1)
+        ((self.number - 1) / 4).min(BLINDS.len() - 1)
     }
     fn balance(&mut self) {
         for table in &mut self.tables {
@@ -589,6 +634,9 @@ impl Tour {
     pub fn next(&mut self) {
         if self.finish.is_some() || self.hand.as_ref().is_some_and(|hand| !hand.done) {
             return;
+        }
+        if self.hand.as_ref().is_some_and(|hand| hand.chip_unit == 1) {
+            convert_stacks(&mut self.chips);
         }
         self.balance();
         self.before = self.chips.clone();

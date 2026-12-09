@@ -105,6 +105,54 @@ fn score(text: &str) -> u32 {
     rank(&text.split_whitespace().map(card).collect::<Vec<_>>())
 }
 #[test]
+#[ignore]
+fn measure_full_fields_to_last_player() {
+    let mut rounds = Vec::new();
+    for seed in 0..160 {
+        let mut tour = Tour::new(seed % 2 == 0, seed);
+        loop {
+            let hand = tour.hand.as_ref().unwrap();
+            if !hand.done {
+                let action = hand.ai(&tour.chips, &mut tour.dice);
+                assert!(tour.play(action));
+                continue;
+            }
+            assert_eq!(tour.chips.iter().sum::<i32>(), FIELD as i32 * STACK);
+            if tour.chips.iter().filter(|&&stack| stack > 0).count() == 1 {
+                break;
+            }
+            if tour.chips[0] == 0 {
+                let survivor = tour.chips.iter().position(|&stack| stack > 0).unwrap();
+                let swap_id = |id: &mut usize| {
+                    if *id == 0 {
+                        *id = survivor;
+                    } else if *id == survivor {
+                        *id = 0;
+                    }
+                };
+                tour.chips.swap(0, survivor);
+                for table in &mut tour.tables {
+                    table.ids.iter_mut().for_each(swap_id);
+                    table.marks.iter_mut().for_each(swap_id);
+                    swap_id(&mut table.next_button);
+                }
+                tour.finish = None;
+            }
+            assert!(tour.number < 1000);
+            tour.next();
+        }
+        rounds.push(tour.number);
+    }
+    rounds.sort_unstable();
+    println!(
+        "full tournaments={} median={} p90={} maximum={}",
+        rounds.len(),
+        rounds[79],
+        rounds[143],
+        rounds[159]
+    );
+}
+#[test]
 fn weak_hand_folds_after_multiple_entries_and_after_missing_flop() {
     let mut stacks = vec![60_000; 5];
     let mut hand = Hand::start(vec![0, 1, 2, 3, 4], 0, 400, &mut stacks, &mut Dice(713));
@@ -428,7 +476,7 @@ fn all_in_call_and_raise_need_explicit_selection() {
         profile.start(false, 0, 11);
         let tour = profile.tour.as_mut().unwrap();
         let is_call = matches!(action, Move::Call);
-        tour.chips[0] = if is_call { 250 } else { 3000 };
+        tour.chips[0] = if is_call { 300 } else { 3000 };
         let hand = Hand::start(vec![0, 1], 0, 400, &mut tour.chips, &mut Dice(2));
         tour.hand = Some(hand);
         let initial = tour.chips.clone();
@@ -510,7 +558,56 @@ fn tie_chops_main_pot() {
         hand.play(Move::Call, &mut chips);
     }
     assert_eq!(hand.main_winners.len(), 2);
-    assert_eq!(hand.won, vec![150, 150]);
+    assert_eq!(hand.won, vec![100, 200]);
+}
+#[test]
+fn hundreds_are_enforced_and_legacy_stacks_convert_at_the_next_deal() {
+    let mut tour = Tour::new(false, 44);
+    assert!(!tour.play(Move::Raise(950)));
+    let hand = tour.hand.as_ref().unwrap();
+    assert_eq!(hand.raise_target(1237, &tour.chips), 1200);
+    while !tour.hand.as_ref().unwrap().done {
+        tour.play(Move::Call);
+    }
+    let sum = tour.chips.iter().sum::<i32>();
+    let excess = tour.chips[1] - 37;
+    tour.chips[1] = 37;
+    tour.chips[2] += excess;
+    let mut snapshot = serde_json::to_value(&tour).unwrap();
+    snapshot["hand"]
+        .as_object_mut()
+        .unwrap()
+        .remove("chip_unit");
+    let mut resumed: Tour = serde_json::from_value(snapshot).unwrap();
+    assert_eq!(resumed.hand.as_ref().unwrap().chip_unit, 1);
+    resumed.next();
+    assert_eq!(resumed.before.iter().sum::<i32>(), sum);
+    assert!(resumed.before[1] >= 100);
+    assert!(resumed.before.iter().all(|value| value % 100 == 0));
+    assert_eq!(resumed.hand.as_ref().unwrap().chip_unit, 100);
+}
+#[test]
+fn unmade_draws_use_multiple_legal_bet_sizes_and_can_check() {
+    let mut stacks = vec![60000; 2];
+    let mut hand = Hand::start(vec![0, 1], 0, 400, &mut stacks, &mut Dice(70));
+    for action in [Move::Raise(1200), Move::Call, Move::Call] {
+        assert!(hand.play(action, &mut stacks));
+    }
+    hand.board = ["Kh", "8h", "2c", "Js", "Kd"].map(card);
+    hand.hole[hand.actor] = ["6h", "5h"].map(card);
+    let mut sizes = std::collections::HashSet::new();
+    let mut checks = 0;
+    for seed in 0..128 {
+        match hand.ai(&stacks, &mut Dice(seed)) {
+            Move::Raise(target) => {
+                assert_eq!(target % 100, 0);
+                sizes.insert(target);
+            }
+            Move::Call => checks += 1,
+            Move::Fold => panic!("free check"),
+        }
+    }
+    assert!(checks > 0 && sizes.len() >= 2);
 }
 #[test]
 fn championship_time_and_persistent_cooldown() {
@@ -547,6 +644,13 @@ fn tournaments_preserve_chips_and_finish() {
         let mut tour = Tour::new(seed % 2 == 0, seed);
         while tour.finish.is_none() {
             let hand = tour.hand.as_ref().unwrap();
+            assert!(tour
+                .chips
+                .iter()
+                .chain(&hand.bets)
+                .chain(&hand.paid)
+                .chain(&hand.won)
+                .all(|amount| amount % 100 == 0));
             if hand.done {
                 assert_eq!(tour.chips.iter().sum::<i32>(), FIELD as i32 * STACK);
                 assert!(tour.chips.iter().all(|&stack| stack >= 0));

@@ -6,7 +6,9 @@ Follow each seat's position as the button moves. At showdown every live hand app
 
 Sit down with 60,000 chips in a 27-player freezeout. Three tables play one hand each per round. Tables rebalance as players bust, nine seats take the final table and two play heads-up for the title.
 
-Blinds rise every six hands. The big blind posts a live blind first and a dead big-blind ante second. Use the D-pad to select fold, check, call or raise. Adjust a raise by one blind with left/right or ten blinds with up/down. The upper limit puts your stack all-in.
+Blinds rise every four hands. Chips have a denomination of 100. Adjust a raise by 100 with left/right or by one big blind with up/down. Odd chips in a split pot go clockwise from the button. A hand resumed from an older save settles before the stacks are converted.
+
+Live seats are mint green, the current actor is gold and folded seats turn charcoal. All-in players stay lit through the runout. Opponents can steal in late position and semi-bluff with draws.
 
 In squid mode a sole main-pot winner earns a token, up to one per player. A split main pot awards no token. The last unmarked player pays each holder one big blind at the token round's starting rate. A short stack divides its remaining chips among the holders, with odd chips in token order. A payout or change of table membership resets the tokens.
 
