@@ -1,6 +1,6 @@
 id = "games.summit-table.championship"
 name = "Summit Table"
-version = "0.6.0"
+version = "0.7.0"
 kind = "app"
 category = "game"
 subcategories = ["strategy", "simulation"]
@@ -9,7 +9,7 @@ color = "#12504C"
 description = "Play a 27-seat no-limit hold’em freezeout with squid tokens, all-in spotlights and explained showdowns. Podium finishes earn 30, 20 or 10 minutes of time credit."
 icon = "store/icon.png"
 cover = "store/cover.png"
-screenshots = ["store/action-calls.png", "store/table.png", "store/showdown.png", "store/stats.png", "store/all-in.png", "store/lobby.png", "store/rules.png"]
+screenshots = ["store/action-calls.png", "store/sapphire.png", "store/ruby.png", "store/crown.png", "store/showdown.png", "store/stats.png", "store/all-in.png", "store/lobby.png"]
 
 [names]
 zh-CN = "巅峰牌桌"

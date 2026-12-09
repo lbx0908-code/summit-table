@@ -1,5 +1,7 @@
 # Summit Table
 
+The walnut opening tables give way to sapphire and platinum at 18 players, ruby and gold at nine, and a black-and-gold crown table for heads-up. Each seat shows the stack behind in current big blinds. A stack of 10,000 at an 800 big blind reads 12.5 BB.
+
 Each seat displays its last action and chip amount. The text below the table identifies the most recent player and action. Press X to toggle table sounds. Opponents reassess their holdings on every street using position, betting history, estimated opponent ranges and the price of a call.
 
 Follow each seat's position as the button moves. At showdown every live hand appears on the table with the board, highlighted winner and your chip result. Calls, raises, pushes and payouts use recordings of clay and ceramic poker chips. Press A to continue and X to toggle sound.

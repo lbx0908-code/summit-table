@@ -380,10 +380,26 @@ fn capture(dir: &Path, frames: Option<&Path>) -> std::io::Result<()> {
         view.show.next();
     }
     let mut showcase = Profile::default();
-    for seed in 11..29 {
+    let mut stage_captures = [false; 3];
+    for seed in 11..220 {
         showcase.tour = Some(poker::Tour::new(seed % 2 == 0, seed));
-        let tour = showcase.tour.as_mut().unwrap();
-        while tour.finish.is_none() {
+        while showcase.tour.as_ref().unwrap().finish.is_none() {
+            let tour = showcase.tour.as_ref().unwrap();
+            let remaining = tour.before.iter().filter(|&&stack| stack > 0).count();
+            for (index, (count, name)) in [(18, "sapphire.png"), (9, "ruby.png"), (2, "crown.png")]
+                .into_iter()
+                .enumerate()
+            {
+                if !stage_captures[index] && count == remaining && !tour.hand.as_ref().unwrap().done
+                {
+                    view.page = Page::Table;
+                    view.show.reset_clock(tour);
+                    canvas.draw(&showcase, &view, 0);
+                    save(&canvas, name);
+                    stage_captures[index] = true;
+                }
+            }
+            let tour = showcase.tour.as_mut().unwrap();
             let hand = tour.hand.as_ref().unwrap();
             if hand.done {
                 tour.next();
@@ -393,7 +409,11 @@ fn capture(dir: &Path, frames: Option<&Path>) -> std::io::Result<()> {
             }
         }
         showcase.post(1796601600 + seed * 2400);
+        if seed >= 28 && stage_captures.iter().all(|captured| *captured) {
+            break;
+        }
     }
+    assert!(stage_captures.iter().all(|captured| *captured));
     view.page = Page::Stats;
     view.stats_tab = 1;
     canvas.draw(&showcase, &view, 0);

@@ -287,18 +287,13 @@ impl Canvas {
     pub(super) fn spread(&mut self, tour: &Tour, view: &View, visible: usize, settled: bool) {
         let tr = |en, zh| view.text(en, zh);
         let hand = tour.hand.as_ref().unwrap();
-        self.header(
+        let venue = Venue::at_deal(tour);
+        self.venue_header(
+            venue,
             view,
             &format!("{}  /  {:02}", tr("SHOWDOWN", "同桌摊牌"), tour.number),
         );
-        self.pixels.draw_pixmap(
-            6,
-            68,
-            self.rail.as_ref(),
-            &Default::default(),
-            Transform::identity(),
-            None,
-        );
+        self.venue_table(venue, 68);
         let hero = hand.ids.iter().position(|&id| id == 0).unwrap();
         let stage = if settled {
             tr("Final board", "最终公共牌")
@@ -350,7 +345,7 @@ impl Canvas {
                 (y - 28) as f32,
                 116.,
                 67.,
-                if lit { 0x98d5bf } else { 0x172028 },
+                if lit { venue.seat_fill() } else { 0x172028 },
             );
             let name = if id == 0 { tr("You", "你") } else { NAMES[id] };
             self.center(
@@ -363,10 +358,27 @@ impl Canvas {
                 13,
                 if lit { NIGHT } else { MUTE },
             );
+            let big_seat = if hand.ids.len() == 2 {
+                (hand.button + 1) % 2
+            } else {
+                (hand.button + 2) % hand.ids.len()
+            };
+            let behind = if settled {
+                tour.chips[id]
+            } else {
+                tour.before[id] - hand.paid[seat] - if seat == big_seat { hand.ante } else { 0 }
+            };
             if live {
                 for (index, &card) in hand.hole[seat].iter().enumerate() {
-                    self.card(x - 35 + index as i32 * 36, y - 8, Some(card), 32, 33);
+                    self.card(x - 55 + index as i32 * 33, y - 8, Some(card), 30, 33);
                 }
+                self.center(
+                    x + 32,
+                    y - 3,
+                    &depth(behind, hand.bb),
+                    if behind / hand.bb >= 100 { 11 } else { 12 },
+                    if lit { NIGHT } else { MUTE },
+                );
                 let value = if out {
                     tr("OUT", "已淘汰").into()
                 } else if settled && hand.won[seat] > 0 {
@@ -390,6 +402,7 @@ impl Canvas {
                 };
                 self.center(x, y + 24, &value, 12, if lit { NIGHT } else { MUTE });
             } else {
+                self.center(x, y + 21, &depth(behind, hand.bb), 12, MUTE);
                 self.center(
                     x,
                     y - 1,

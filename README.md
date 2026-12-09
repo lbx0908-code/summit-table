@@ -31,7 +31,7 @@ Install stable Rust, CMake, libclang and Python 3.11+. On macOS use Xcode Comman
 - `./scripts/dev.sh package aarch64-apple-darwin x86_64-apple-darwin` packages both Mac architectures on a Mac with those rustup targets installed.
 - `./scripts/dev.sh package x86_64-pc-windows-msvc` packages Windows from a Windows build host.
 
-Packages are written to `dist/`. `.github/workflows/store-ci.yml` builds each supported platform. A push to `main` publishes to the development channel. The release tag for this version is `v0.6.0`. Check the matching Actions run and Store endpoints before announcing availability.
+Packages are written to `dist/`. `.github/workflows/store-ci.yml` builds each supported platform. A push to `main` publishes to the development channel. The release tag for this version is `v0.7.0`. Check the matching Actions run and Store endpoints before announcing availability.
 
 ## Tournament opponents and dealer
 

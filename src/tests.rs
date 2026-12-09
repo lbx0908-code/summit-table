@@ -105,6 +105,26 @@ fn score(text: &str) -> u32 {
     rank(&text.split_whitespace().map(card).collect::<Vec<_>>())
 }
 #[test]
+fn table_venue_follows_the_field_and_stack_depth_uses_the_current_blind() {
+    use screen::venue::{depth, Venue};
+    for (count, expected) in [
+        (27, Venue::Opening),
+        (19, Venue::Opening),
+        (18, Venue::Sapphire),
+        (10, Venue::Sapphire),
+        (9, Venue::Ruby),
+        (3, Venue::Ruby),
+        (2, Venue::Crown),
+    ] {
+        assert_eq!(Venue::field(count), expected);
+    }
+    assert_eq!(depth(60000, 400), "150 BB");
+    assert_eq!(depth(59800, 400), "149.5 BB");
+    assert_eq!(depth(59800, 800), "74.8 BB");
+    assert_eq!(depth(100, 20000), "<0.1 BB");
+    assert_eq!(depth(0, 400), "0 BB");
+}
+#[test]
 #[ignore]
 fn measure_full_fields_to_last_player() {
     let mut rounds = Vec::new();

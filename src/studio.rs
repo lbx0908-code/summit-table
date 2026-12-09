@@ -230,9 +230,17 @@ impl Canvas {
             Shot::Exit(_) => tr("FIELD UPDATE", "淘汰播报"),
             Shot::Advance(_) => tr("TOURNAMENT", "晋级时刻"),
         };
-        self.header(view, &format!("{}   /   {:02}", title, tour.number));
-        self.oval(320., 268., 420., 183., 0x12373b);
-        self.oval(320., 270., 410., 177., 0x163e40);
+        let venue = match shot {
+            Shot::Advance(remaining) => Venue::field(*remaining),
+            _ => Venue::at_deal(tour),
+        };
+        self.venue_header(venue, view, &format!("{}   /   {:02}", title, tour.number));
+        if venue == Venue::Opening {
+            self.oval(320., 268., 420., 183., 0x12373b);
+            self.oval(320., 270., 410., 177., 0x163e40);
+        } else {
+            self.venue_table(venue, 88);
+        }
         let pot = hand.paid.iter().sum::<i32>() + hand.ante;
         let display_name = |id: usize| if id == 0 { tr("YOU", "你") } else { NAMES[id] };
         let category = |score: u32| {

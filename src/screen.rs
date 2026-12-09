@@ -8,8 +8,11 @@ use fontdue::{Font, FontSettings};
 mod review;
 #[path = "studio.rs"]
 mod studio;
+#[path = "venue.rs"]
+pub(crate) mod venue;
 use std::collections::HashMap;
 use tiny_skia::{Color, FillRule, Paint, PathBuilder, Pixmap, Rect, Stroke, Transform};
+use venue::{depth, Venue};
 
 const NIGHT: u32 = 0x081920;
 const DEEP: u32 = 0x0d252d;
@@ -58,7 +61,7 @@ impl View {
 pub struct Canvas {
     pub pixels: Pixmap,
     portraits: Vec<Pixmap>,
-    rail: Pixmap,
+    rails: [Pixmap; 4],
     font: Font,
     cache: HashMap<(char, u16), (fontdue::Metrics, Vec<u8>)>,
 }
@@ -94,8 +97,13 @@ impl Canvas {
             })
             .collect();
         Self {
-            rail: Pixmap::decode_png(include_bytes!("../assets/championship-table.png"))
-                .expect("championship table"),
+            rails: [
+                &include_bytes!("../assets/championship-table.png")[..],
+                &include_bytes!("../assets/sapphire-table.png")[..],
+                &include_bytes!("../assets/ruby-table.png")[..],
+                &include_bytes!("../assets/crown-table.png")[..],
+            ]
+            .map(|image| Pixmap::decode_png(image).expect("tournament table")),
             portraits,
             pixels: Pixmap::new(width, height).unwrap(),
             font,
@@ -624,14 +632,15 @@ impl Canvas {
         let hand = tour.hand.as_ref().unwrap();
         let hero = hand.ids.iter().position(|&id| id == 0).unwrap();
         let entrants = tour.before.iter().filter(|&&stack| stack > 0).count();
-        let stage = if entrants == 2 {
-            tr("HEADS-UP", "冠军单挑")
-        } else if entrants <= 9 {
-            tr("FINAL TABLE", "决赛桌")
-        } else {
-            tr("MAIN EVENT", "主赛事")
+        let venue = Venue::field(entrants);
+        let stage = match venue {
+            Venue::Crown => tr("HEADS-UP", "冠军单挑"),
+            Venue::Ruby => tr("FINAL TABLE", "决赛桌"),
+            Venue::Sapphire => tr("LAST TWO TABLES", "最后两桌"),
+            Venue::Opening => tr("MAIN EVENT", "主赛事"),
         };
-        self.header(
+        self.venue_header(
+            venue,
             view,
             &format!("{}  /  {}  {:02}", stage, tr("HAND", "手牌"), tour.number),
         );
@@ -666,14 +675,7 @@ impl Canvas {
             15,
             GOLD,
         );
-        self.pixels.draw_pixmap(
-            6,
-            73,
-            self.rail.as_ref(),
-            &Default::default(),
-            Transform::identity(),
-            None,
-        );
+        self.venue_table(venue, 73);
         for index in 0..hand.ids.len() {
             let id = hand.ids[index];
             let (x, y) = seat_position(hand, index);
@@ -697,7 +699,7 @@ impl Canvas {
                 if active {
                     0xf1cf83
                 } else if lit {
-                    0x98d5bf
+                    venue.seat_fill()
                 } else {
                     0x172028
                 },
@@ -737,7 +739,7 @@ impl Canvas {
             let name = if id == 0 { tr("YOU", "你") } else { NAMES[id] };
             self.center(
                 x + 20,
-                y - 14,
+                y - 20,
                 &format!("{} {name}{}", index + 1, if marked { " ◆" } else { "" }),
                 14,
                 if lit { NIGHT } else { 0x9da9ad },
@@ -751,7 +753,14 @@ impl Canvas {
             } else {
                 money(tour.chips[id])
             };
-            self.center(x + 20, y + 3, &stack, 14, if lit { NIGHT } else { MUTE });
+            self.center(x + 20, y - 5, &stack, 13, if lit { NIGHT } else { MUTE });
+            self.center(
+                x + 20,
+                y + 8,
+                &depth(tour.chips[id], hand.bb),
+                13,
+                if lit { NIGHT } else { MUTE },
+            );
             if active && id != 0 {
                 self.rect(
                     (x - 61) as f32,
