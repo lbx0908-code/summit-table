@@ -6,7 +6,7 @@ from fontTools.varLib.instancer import instantiateVariableFont
 
 root = Path(__file__).resolve().parents[1]
 font = instantiateVariableFont(TTFont(sys.argv[1]), {"wght": 540}, inplace=True)
-chars = "".join(path.read_text() for path in (root / "src").glob("*.rs"))
+chars = "".join(path.read_text(encoding="utf-8") for path in (root / "src").rglob("*.rs"))
 cut = subset.Subsetter()
 cut.populate(text=chars + "".join(chr(index) for index in range(32, 127)))
 cut.subset(font)

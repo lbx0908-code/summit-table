@@ -1,4 +1,3 @@
-use crate::broadcast::Shot;
 use raylib_sys as rl;
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Cue {
@@ -11,20 +10,9 @@ pub enum Cue {
     Out,
     Stage,
     AllIn,
+    Fold,
 }
 impl Cue {
-    pub fn for_shot(shot: &Shot) -> Self {
-        match shot {
-            Shot::AllIn(_) => Self::AllIn,
-            Shot::Explain => Self::Check,
-            Shot::Recap => Self::Pot,
-            Shot::Opening | Shot::Advance(_) => Self::Stage,
-            Shot::Reveal(_) | Shot::Runout(_) => Self::Flip,
-            Shot::Compare(_) => Self::Check,
-            Shot::Award(_) => Self::Pot,
-            Shot::Exit(_) => Self::Out,
-        }
-    }
     pub fn samples(self) -> Vec<i16> {
         let recording: &[u8] = match self {
             Self::Chips => include_bytes!("../assets/chips/call.pcm"),
@@ -42,6 +30,7 @@ impl Cue {
         let duration = match self {
             Self::Stage => 1.15,
             Self::Out => 0.8,
+            Self::Deal => 0.66,
             _ => 0.24,
         };
         let mut state = 13u32;
@@ -79,7 +68,8 @@ impl Cue {
                     Self::AllIn | Self::Chips | Self::Raise | Self::Pot => {
                         unreachable!("recorded cue")
                     }
-                    Self::Deal => swish(0.) + swish(0.085),
+                    Self::Deal => swish(0.) + swish(0.14) + swish(0.28) + swish(0.42),
+                    Self::Fold => swish(0.) + swish(0.085),
                     Self::Flip => swish(0.) + tap(0.095, 860.) * 0.55,
                     Self::Check => tap(0., 330.) * 0.7 + tap(0.095, 310.) * 0.55,
                     Self::Out => 0.42 * ring(0., 196., 6.) + 0.48 * ring(0.17, 146.83, 6.),
@@ -114,6 +104,7 @@ impl Audio {
                     Cue::Out,
                     Cue::Stage,
                     Cue::AllIn,
+                    Cue::Fold,
                 ] {
                     let mut pcm = cue.samples();
                     let wave = rl::Wave {

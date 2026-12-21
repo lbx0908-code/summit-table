@@ -1,5 +1,5 @@
 use super::*;
-use crate::{
+use crate::classic::{
     broadcast::best_five,
     stats::{position, Totals},
 };
@@ -465,7 +465,7 @@ impl Canvas {
                 tr("Tied best five", "最佳五张相同，平分主池").into()
             } else {
                 rival
-                    .map(|other| crate::broadcast::settle_reason(best, other, view.zh))
+                    .map(|other| crate::classic::broadcast::settle_reason(best, other, view.zh))
                     .unwrap_or_default()
             };
             if let Some(&winner) = hand.main_winners.first() {

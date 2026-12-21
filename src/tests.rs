@@ -1,696 +1,515 @@
-use super::*;
-use poker::{rank, Dice, Hand, Tour, FIELD, STACK};
-#[test]
-fn showdown_only_reveals_live_hands_and_runs_out_in_order() {
-    let mut tour = Tour::new(false, 92);
-    let hand = tour.hand.as_mut().unwrap();
-    hand.live.fill(false);
-    hand.live[0] = true;
-    hand.live[2] = true;
-    hand.done = true;
-    hand.showdown = true;
-    hand.street = 1;
-    hand.main_winners = vec![0];
-    hand.won[0] = 1800;
-    let shots: Vec<_> = Broadcast::complete(&tour).into_iter().collect();
-    assert_eq!(
-        &shots[..3],
-        &[Shot::Runout(2), Shot::Runout(3), Shot::Recap]
-    );
-    let hand = tour.hand.as_mut().unwrap();
-    hand.showdown = false;
-    assert!(!Broadcast::complete(&tour)
-        .iter()
-        .any(|shot| matches!(shot, Shot::Reveal(_) | Shot::Runout(_) | Shot::Compare(_))));
+use crate::duel::{Beat,Career,Game,Input,Mode,Page,Session};
+use crate::poker::{Move,STACK};
+
+fn opening()->Session{
+    (1..32).find_map(|seed|{
+        let mut state=Session::new(Career::default());state.enter(Mode::Duel,seed);state.advance();
+        state.game().hero_acts().then_some(state)
+    }).unwrap()
 }
 #[test]
-fn best_five_reproduces_score_with_kicker() {
-    let hand = &mut Tour::new(false, 51).hand.unwrap();
-    hand.board = ["Ac", "Ad", "7h", "Ts", "2h"].map(card);
-    hand.hole[0] = ["Ah", "Ks"].map(card);
-    hand.hole[1] = ["As", "Qs"].map(card);
-    let (winner, score) = broadcast::best_five(hand, 0);
-    assert_eq!(rank(&winner), score);
-    assert!(winner.contains(&card("Ks")));
-    assert!(!winner.contains(&card("7h")));
-    assert!(score > broadcast::best_five(hand, 1).1);
+fn all_in_requires_deliberate_confirmation(){
+    let mut state=opening();
+    let old=state.game().chips.clone();
+    state.key(Input::Right);state.key(Input::Ok);
+    for _ in 0..5{state.key(Input::Boost);}
+    state.key(Input::Ok);assert!(state.page==Page::Confirm);
+    assert_eq!(state.game().chips,old);state.key(Input::Ok);
+    assert!(state.page==Page::Amount);assert_eq!(state.game().chips,old);
+    state.key(Input::Ok);state.key(Input::Right);state.key(Input::Ok);
+    assert_eq!(state.game().behind(0),0);
 }
 #[test]
-fn exits_use_actual_finishes_and_thresholds() {
-    let mut tour = Tour::new(false, 7);
-    tour.before.fill(0);
+fn match_can_finish_and_only_pay_once(){
+    let mut state=Session::new(Career::default());state.enter(Mode::Duel,1);
+    for _ in 0..2000{
+        if state.page==Page::Ending{break;}
+        match state.beat{
+            Beat::Choice=>state.auto_action(Move::Call),
+            Beat::Result=>state.key(Input::Ok),
+            _=>state.advance(),
+        }
+    }
+    assert!(state.page==Page::Ending);state.career.finish(Mode::Duel);
+    assert_eq!(state.career.wins+state.career.losses,1);
+}
+#[test]
+fn folded_cards_never_reveal(){
+    let mut state=opening();state.auto_action(Move::Fold);
+    while state.beat!=Beat::Result{assert!(!state.face_up());state.advance();}
+    assert!(!state.face_up());assert_eq!(state.game().chips.iter().sum::<i32>(),STACK*2);
+}
+#[test]
+fn result_book_opens_final_hand_review(){
+    let mut state=Session::new(Career::default());
+    state.enter(Mode::Final,18);
+    let game=state.career.finals.as_mut().unwrap();
+    while !game.hand.done{
+        let fold=game.hand.actor!=0 && game.hand.actor%2==1 && game.hand.due()>0;
+        assert!(game.hand.play(if fold{Move::Fold}else{Move::Call},&mut game.chips));
+    }
+    state.enter(Mode::Final,22);
+    assert_eq!(state.beat,Beat::Result);
+    state.key(Input::Book);
+    assert_eq!(state.page,Page::Notes);
+    assert!(state.details);
+}
+
+#[test]
+fn opponent_styles_are_stable(){
+    assert_eq!(crate::strategy::style(0),"稳健");
+    assert_eq!(crate::strategy::style(1),"均衡");
+    assert_eq!(crate::strategy::style(2),"激进");
+    assert_eq!(crate::strategy::style(3),"稳健");
+}
+
+#[test]
+fn tournament_opponent_style_follows_global_identity(){
+    let mut state=Session::new(Career::default());
+    state.enter(Mode::Tournament,77);
+    state.table_players=(9..18).collect();
+    assert_eq!(crate::screen::opponent_style(&state,0),crate::strategy::style(9));
+    assert_eq!(crate::screen::opponent_style(&state,1),crate::strategy::style(10));
+    assert_eq!(crate::screen::opponent_style(&state,8),crate::strategy::style(17));
+}
+
+#[test]
+fn saves_are_independent_and_round_trip(){
+    let folder=tempfile::tempdir().unwrap();let path=folder.path().join("alpha/profile.json");
+    let mut state=Session::new(Career::default());state.enter(Mode::Duel,123);
+    state.career.save(&path).unwrap();
+    let resumed=Career::load(&path).unwrap();
+    assert_eq!(serde_json::to_vec(&state.career).unwrap(),serde_json::to_vec(&resumed).unwrap());
+    assert!(crate::duel::location("SummitTable-Alpha2").ends_with("SummitTable-Alpha2/career.json"));
+}
+
+fn click(state:&mut Session,across:i32,down:i32){
+    crate::screen::hit(state,across,down).expect("expected an active control").select(state);
+}
+
+#[test]
+fn mouse_slider_presets_and_double_click_cannot_auto_confirm(){
+    let mut state=opening();
+    let chips=state.game().chips.clone();
+    click(&mut state,1065,900);
+    assert_eq!(state.page,Page::Amount);
+    click(&mut state,287,489);
+    assert_eq!(state.amount,state.preset(0));
+    click(&mut state,542,568);
+    assert_eq!(state.amount,state.preset(1));
+    click(&mut state,743,568);
+    assert_eq!(state.amount,state.preset(2));
+    click(&mut state,993,490);
+    assert_eq!(state.amount,state.preset(3));
+    click(&mut state,812,691);
+    assert_eq!(state.page,Page::Confirm);
+    assert!(crate::screen::hit(&state,812,691).is_none());
+    assert_eq!(state.game().chips,chips);
+    click(&mut state,453,605);
+    assert_eq!(state.page,Page::Amount);
+    click(&mut state,812,691);
+    click(&mut state,812,605);
+    assert_eq!(state.beat,Beat::Action);
+    assert_eq!(state.game().behind(0),0);
+}
+
+#[test]
+fn short_all_in_call_returns_excess_and_reveals_in_order(){
+    let mut state=(1..32).find_map(|seed|{
+        let mut state=Session::new(Career::default());state.enter(Mode::Duel,seed);state.advance();
+        (state.beat==Beat::Think).then_some(state)
+    }).unwrap();
+    let game=state.career.duel.as_mut().unwrap();
+    assert_eq!(game.hand.actor,1);
+    let amount=game.hand.max_bet(&game.chips);
+    assert!(game.hand.play(Move::Raise(amount),&mut game.chips));
+    state.enter(Mode::Duel,9999);
+    assert_eq!(state.beat,Beat::Choice);
+    assert_eq!(state.action_slots(),[0,1]);
+    assert!(state.game().hand.due()>state.game().chips[0]);
+    state.key(Input::Ok);assert_eq!(state.page,Page::Confirm);
+    state.key(Input::Back);assert_eq!(state.page,Page::Table);
+    assert!(!state.game().hand.done);
+    state.key(Input::Ok);state.key(Input::Right);state.key(Input::Ok);
+    assert!(!state.face_up());
+    state.advance();
+    assert_eq!(state.beat,Beat::Reveal);assert!(state.face_up());
+    for (before,after) in [(0,3),(3,4),(4,5)]{
+        state.advance();
+        assert_eq!(state.beat,Beat::Board);
+        assert_eq!(state.face_up_board(),before);
+        assert_eq!(state.visible,after);
+        state.tick(0.79);
+        assert_eq!(state.face_up_board(),after);
+    }
+    state.advance();state.advance();
+    assert_eq!(state.beat,Beat::Result);
+    let game=state.game();
+    assert_eq!(game.pot()-game.settled_pot(),game.hand.ante);
+    assert_eq!(game.award(0)+game.award(1),game.settled_pot());
+    assert_eq!(game.chips[1],game.award(1)+game.hand.ante);
+    assert_eq!(game.chips.iter().sum::<i32>(),2*STACK);
+    assert_eq!(state.career.memory.total.hands,1);
+    assert_eq!(state.career.memory.best_pot,game.settled_pot());
+}
+
+#[test]
+fn short_big_blind_only_requires_matching_live_chips(){
+    use crate::poker::{Dice,Hand};
+    for big_stack in [100,600,800]{
+        let mut chips=[STACK*2-big_stack,big_stack];
+        let mut hand=Hand::start(vec![0,1],0,1200,&mut chips,&mut Dice(111));
+        if big_stack>600{
+            assert_eq!(hand.due(),big_stack-600);
+            assert!(!hand.may_raise(&chips));
+            assert!(hand.play(Move::Call,&mut chips));
+        }
+        assert!(hand.done && hand.showdown);
+        assert_eq!(chips.iter().sum::<i32>(),2*STACK);
+    }
+}
+
+#[test]
+fn resuming_does_not_redeal_or_repeat_a_payout(){
+    let mut state=opening();
+    let hand=state.game().hand.clone();
+    state.key(Input::Back);state.key(Input::Up);state.key(Input::Ok);
+    assert_eq!(state.page,Page::Harbor);
+    state.key(Input::Ok);
+    assert_eq!(state.beat,Beat::Choice);
+    assert_eq!(state.game().hand.hole,hand.hole);
+    assert_eq!(state.game().hand.board,hand.board);
+    state.auto_action(Move::Fold);
+    let chips=state.game().chips.clone();
+    let folder=tempfile::tempdir().unwrap();
+    let path=folder.path().join("resume.json");
+    state.career.save(&path).unwrap();
+    let mut resumed=Session::new(Career::load(&path).unwrap());
+    resumed.key(Input::Ok);
+    assert_eq!(resumed.beat,Beat::Result);
+    assert!(!resumed.face_up());
+    assert_eq!(resumed.game().chips,chips);
+    resumed.key(Input::Ok);
+    assert_eq!(resumed.game().before,chips);
+    assert_eq!(resumed.career.memory.total.hands,1);
+    assert_eq!(resumed.game().number,2);
+    assert_ne!(resumed.game().hand.button,hand.button);
+}
+
+#[test]
+fn vega_cannot_use_hidden_cards(){
+    for seed in 1..40{
+        let mut game=Game::new(Mode::Duel,seed);
+        if game.hand.actor==0{game.hand.play(Move::Call,&mut game.chips);}
+        assert_eq!(game.hand.actor,1);
+        let dice=game.dice.clone();
+        let memory=crate::duel::Memory::default();
+        let initial=game.vega(&memory);
+        game.dice=dice;
+        std::mem::swap(&mut game.hand.hole[0][0],&mut game.hand.board[4]);
+        std::mem::swap(&mut game.hand.hole[0][1],&mut game.hand.board[1]);
+        assert_eq!(serde_json::to_vec(&initial).unwrap(),serde_json::to_vec(&game.vega(&memory)).unwrap());
+    }
+}
+
+#[test]
+fn gaze_eases_and_pauses_with_the_table(){
+    let mut state=Session::new(Career::default());state.enter(Mode::Duel,4);
+    state.tick(0.10);
+    assert!(state.gaze>0. && state.gaze<1.);
+    let gaze=state.gaze;
+    state.key(Input::Back);state.tick(0.50);
+    assert_eq!(state.gaze,gaze);
+    state.key(Input::Back);state.tick(0.40);
+    assert_eq!(state.gaze,1.);
+    state.tick(0.30);assert!(state.gaze<1.);
+}
+
+#[test]
+fn short_big_blind_after_other_players_fold(){
+    use crate::poker::{Dice,Hand};
+    for blind in [400,900]{
+        let mut stacks=[STACK,STACK,blind];
+        let mut hand=Hand::start(vec![0,1,2],0,1200,&mut stacks,&mut Dice(124));
+        assert_eq!(hand.due(),1200);
+        assert!(hand.play(Move::Fold,&mut stacks));
+        if blind>600{
+            assert_eq!(hand.due(),blind-600);
+            assert!(!hand.may_raise(&stacks));
+            assert!(hand.play(Move::Call,&mut stacks));
+        }
+        assert!(hand.done && hand.showdown);
+        assert_eq!(stacks.iter().sum::<i32>(),2*STACK+blind);
+    }
+}
+
+#[test]
+fn both_games_survive_pause_switch_and_reload(){
+    let mut state=Session::new(Career::default());
+    assert_eq!(state.mode,Mode::Final);
+    click(&mut state,190,768);
+    assert_eq!(state.game().hand.ids,(0..9).collect::<Vec<_>>());
+    click(&mut state,1040,900);
+    assert_eq!(state.beat,Beat::Choice);
+    assert!(!state.game().hand.decisions.as_ref().unwrap().iter().any(|step|step.id==0));
+    let hand=state.game().hand.clone();
+    click(&mut state,1146,28);assert_eq!(state.page,Page::Notes);
+    click(&mut state,400,783);assert!(state.details);
+    click(&mut state,840,783);assert_eq!(state.page,Page::Table);
+    click(&mut state,1210,830);click(&mut state,629,657);
+    assert_eq!(state.page,Page::Harbor);
+    click(&mut state,512,771);assert_eq!(state.mode,Mode::Duel);
+    assert_eq!(state.game().hand.ids,[0,1]);
+    let duel=state.game().hand.hole.clone();
+    let folder=tempfile::tempdir().unwrap();let path=folder.path().join("save.json");
+    state.career.save(&path).unwrap();
+    let mut resumed=Session::new(Career::load(&path).unwrap());
+    resumed.enter(Mode::Final,144);assert_eq!(resumed.beat,Beat::Choice);
+    assert_eq!(resumed.game().hand.hole,hand.hole);
+    assert_eq!(resumed.game().hand.bets,hand.bets);
+    assert_eq!(resumed.career.duel.as_ref().unwrap().hand.hole,duel);
+}
+
+#[test]
+fn imports_legacy_duel_once_without_rewriting_it(){
+    let folder=tempfile::tempdir().unwrap();
+    let path=folder.path().join("new/career.json");let old=folder.path().join("original.json");
+    let state=opening();
+    let mut legacy=serde_json::to_value(&state.career).unwrap();
+    let object=legacy.as_object_mut().unwrap();
+    object.remove("finals");object.remove("record");
+    object["game"].as_object_mut().unwrap().remove("places");
+    object["game"]["start_button"]=serde_json::json!(0);
+    let bytes=serde_json::to_vec(&legacy).unwrap();
+    std::fs::write(&old,&bytes).unwrap();
+    let mut resumed=Session::new(Career::load_profile(&path,&old).unwrap());
+    assert_eq!(resumed.mode,Mode::Duel);
+    resumed.key(Input::Ok);assert_eq!(resumed.beat,Beat::Choice);
+    assert_eq!(resumed.game().hand.hole,state.game().hand.hole);
+    resumed.enter(Mode::Final,41);resumed.career.save(&path).unwrap();
+    assert!(Career::load_profile(&path,&old).unwrap().finals.is_some());
+    assert_eq!(std::fs::read(old).unwrap(),bytes);
+}
+
+#[test]
+fn multiway_side_pots_and_unmatched_chips_follow_the_seat_ids(){
+    use crate::poker::{Dice,Hand};
+    let mut chips=[9000,0,20000,0,0,17200,0,4000,0];
+    let mut hand=Hand::start(vec![0,2,5,7],0,1200,&mut chips,&mut Dice(18));
+    hand.board=[0,14,29,46,9];
+    hand.hole=vec![[11,24],[10,23],[8,21],[12,25]];
+    for bet in [4000,9000,20000]{
+        assert!(hand.play(Move::Raise(bet),&mut chips));
+    }
+    assert!(hand.play(Move::Call,&mut chips));
+    assert!(hand.done && hand.showdown);
+    assert_eq!(hand.pots.len(),4);
+    assert_eq!(hand.pots[0].shares,[(3,17200)]);
+    assert_eq!(hand.pots[1].shares,[(0,15000)]);
+    assert_eq!(hand.pots[2].shares,[(1,14000)]);
+    assert_eq!(hand.pots[3].shares,[(1,4000)]);
+    assert!(hand.pots[3].refund);
+    assert_eq!(chips,[15000,0,18000,0,0,0,0,17200,0]);
+}
+
+#[test]
+fn simultaneous_knockouts_use_starting_stacks_and_record_only_once(){
+    use crate::poker::Hand;
+    for other in [4000,6000]{
+        let mut game=Game::new(Mode::Final,19);
+        game.chips=vec![4000,0,other,0,0,534000-other,0,2000,0];game.before.clone_from(&game.chips);
+        game.hand=Hand::start(vec![0,2,5,7],0,1200,&mut game.chips,&mut game.dice);
+        game.hand.board=[0,14,29,46,9];game.hand.hole=vec![[11,24],[10,23],[12,25],[8,21]];
+        for action in [Move::Raise(2000),Move::Raise(4000),if other==4000{Move::Call}else{Move::Raise(other)}]{
+            assert!(game.hand.play(action,&mut game.chips));
+        }
+        assert_eq!(game.hand.ids[game.hand.actor],5);
+        let mut state=Session::new(Career{finals:Some(game),..Default::default()});
+        state.key(Input::Ok);
+        assert_eq!(state.beat,Beat::Think);
+        state.key(Input::Ok);
+        assert_eq!(state.beat,Beat::Result);
+        let rank=if other==4000{2}else{3};
+        assert_eq!(state.game().chips[5],540000);
+        assert_eq!(state.game().places[0],rank);
+        assert_eq!(state.game().places[7],4);
+        assert_eq!(state.game().places[2],2);
+        let saved=serde_json::to_vec(&state.career).unwrap();
+        let mut resumed=Session::new(serde_json::from_slice(&saved).unwrap());
+        resumed.key(Input::Ok);assert_eq!(resumed.beat,Beat::Result);
+        resumed.key(Input::Ok);assert_eq!(resumed.page,Page::Ending);
+        resumed.career.finish(Mode::Final);
+        assert_eq!(resumed.career.record.places[rank-1],1);
+        assert_eq!(resumed.career.record.places.iter().sum::<u32>(),1);
+        assert_eq!(resumed.career.memory.total.hands,0);
+    }
+}
+
+#[test]
+fn heads_up_skips_eliminated_seats_and_alternates_big_blind(){
+    use crate::poker::Hand;
+    let mut game=Game::new(Mode::Final,67);
+    game.chips=vec![270000,0,4000,0,0,0,0,266000,0];
+    game.hand=Hand::start(vec![0,2,7],0,1200,&mut game.chips,&mut game.dice);
+    game.hand.board=[0,14,29,46,9];
+    game.hand.hole=vec![[8,21],[10,23],[12,25]];
+    for action in [Move::Fold,Move::Raise(4000),Move::Call]{assert!(game.hand.play(action,&mut game.chips));}
+    assert!(game.hand.done);assert_eq!(game.chips[2],0);
+    game.next();
+    assert_eq!(game.hand.ids,[0,7]);assert_eq!(game.hand.button,1);
+    assert_eq!(game.hand.actor,1);
+    assert_eq!(game.hand.bets,[1200,600]);
+    assert_eq!(game.behind(1),game.chips[7]);
+    assert!(game.hand.play(Move::Call,&mut game.chips));
+    assert!(game.hand.play(Move::Call,&mut game.chips));
+    assert_eq!(game.hand.street,1);assert_eq!(game.hand.actor,0);
+    while !game.hand.done{assert!(game.hand.play(Move::Call,&mut game.chips));}
+    game.next();assert_eq!(game.hand.button,0);
+}
+
+#[test]
+fn folded_opponents_stay_hidden_at_multiway_showdown(){
+    let mut state=Session::new(Career::default());state.enter(Mode::Final,18);
+    let game=state.career.finals.as_mut().unwrap();
+    while !game.hand.done{
+        let fold=game.hand.actor!=0 && game.hand.actor%2==1 && game.hand.due()>0;
+        assert!(game.hand.play(if fold{Move::Fold}else{Move::Call},&mut game.chips));
+    }
+    state.enter(Mode::Final,22);
+    assert_eq!(state.beat,Beat::Result);assert!(state.game().hand.showdown);
+    assert!(state.game().hand.live.contains(&false));
+    for seat in 0..9{assert_eq!(state.revealed(seat),state.game().hand.live[seat]);}
+}
+
+#[test]
+fn tournament_starts_with_three_tables_and_a_local_hero_view(){
+    let mut state=Session::new(Career::default());
+    state.enter(Mode::Tournament,77);
+    for _ in 0..100{
+        if state.beat==Beat::Choice{break;}
+        state.advance();
+    }
+    let tour=state.tournament();
+    assert_eq!(tour.alive(),27);
+    assert_eq!(tour.tables.len(),3);
+    assert_eq!(state.game().hand.ids[0],0);
+    assert_eq!(state.table_players[0],0);
+    assert_eq!(state.game().hand.ids.len(),9);
+    assert!(tour.chips.iter().sum::<i32>()<27*STACK);
+    assert_eq!(state.match_survivors(),27);
+}
+
+#[test]
+fn tournament_round_resumes_without_redealing_and_simulates_other_tables(){
+    let mut state=Session::new(Career::default());
+    state.enter(Mode::Tournament,91);
+    for _ in 0..100{
+        if state.beat==Beat::Choice{break;}
+        state.advance();
+    }
+    assert_eq!(state.beat,Beat::Choice);
+    state.auto_action(Move::Fold);
+    for _ in 0..20{
+        if state.beat==Beat::Result{break;}
+        state.advance();
+    }
+    assert_eq!(state.beat,Beat::Result);
+    let number=state.tournament().number;
+    state.key(Input::Ok);
+    assert_eq!(state.tournament().number,number+1);
+    let next_hole=state.game().hand.hole.clone();
+    let saved=serde_json::to_vec(&state.career).unwrap();
+    let mut resumed=Session::new(serde_json::from_slice(&saved).unwrap());
+    resumed.key(Input::Ok);
+    assert_eq!(resumed.mode,Mode::Tournament);
+    assert_eq!(resumed.game().hand.hole,next_hole);
+    assert_eq!(resumed.table_players,state.table_players);
+}
+
+#[test]
+fn tournament_balances_from_three_tables_to_two_at_eighteen_players(){
+    use crate::poker::Tour;
+    let mut tour=Tour::new(false,113);
+    tour.chips[18..].fill(0);
+    tour.hand.as_mut().unwrap().done=true;
+    tour.next();
+    assert_eq!(tour.alive(),18);
+    assert_eq!(tour.tables.len(),2);
+    assert!(tour.last_merge);
+    assert!(tour.tables.iter().all(|table|table.ids.len()<=9));
+}
+
+#[test]
+fn tournament_transfers_heads_up_stacks_into_championship_duel(){
+    let mut tour=crate::poker::Tour::new(false,211);
     tour.chips.fill(0);
-    tour.before[..11].fill(1000);
-    tour.chips[..9].fill(1000);
-    tour.before[9] = 300;
-    tour.before[10] = 700;
-    let shots = Broadcast::complete(&tour);
-    assert!(shots.contains(&Shot::Exit(vec![(9, 11), (10, 10)])));
-    assert!(shots.contains(&Shot::Advance(9)));
-    assert!(!shots.contains(&Shot::Advance(18)));
+    tour.chips[0]=42000;
+    tour.chips[1]=58000;
+    tour.hand.as_mut().unwrap().done=true;
+    let mut state=Session::new(Career{tournament:Some(tour),..Default::default()});
+    state.enter(Mode::Tournament,211);
+    assert_eq!(state.beat,Beat::Result);
+    state.key(Input::Ok);
+    assert_eq!(state.mode,Mode::Duel);
+    assert!(state.career.final_duel);
+    assert!(state.career.tournament.is_some());
+    assert!(state.career.championship.is_some());
+    let chips=state.game().chips.clone();
+    let saved=serde_json::to_vec(&state.career).unwrap();
+    let mut resumed=Session::new(serde_json::from_slice(&saved).unwrap());
+    assert_eq!(resumed.mode,Mode::Duel);
+    resumed.key(Input::Ok);
+    assert_eq!(resumed.game().chips,chips);
 }
+
 #[test]
-fn terminal_replay_survives_restart_without_second_charge() {
-    let old = br#"{"bank":0,"until":0,"tour":null,"last_place":null,"wins":0}"#;
-    let mut profile: Profile = serde_json::from_slice(old).unwrap();
-    assert!(!profile.muted);
-    profile.start(false, 100, 3);
-    profile.tour.as_mut().unwrap().finish = Some(4);
-    profile.post(100);
-    let mut restored: Profile =
-        serde_json::from_slice(&serde_json::to_vec(&profile).unwrap()).unwrap();
-    assert_eq!(restored.until, 700);
-    assert!(restored.final_replay.is_some());
-    restored.post(300);
-    assert_eq!(restored.until, 700);
-}
-#[test]
-fn sound_cues_and_decision_clock_are_distinct() {
-    let mut waves = std::collections::HashSet::new();
-    for cue in [
-        Cue::Deal,
-        Cue::Check,
-        Cue::Chips,
-        Cue::Raise,
-        Cue::Flip,
-        Cue::Pot,
-        Cue::Out,
-        Cue::Stage,
-        Cue::AllIn,
-    ] {
-        let pcm = cue.samples();
-        assert!(pcm.iter().any(|v| v.abs() > 1000));
-        assert!(waves.insert(pcm));
-    }
-    let mut tour = Tour::new(false, 11);
-    let mut show = Broadcast::default();
-    let mut clocks = std::collections::HashSet::new();
-    for actor in 0..9 {
-        tour.hand.as_mut().unwrap().actor = actor;
-        show.reset_clock(&tour);
-        clocks.insert((show.budget * 100.) as usize);
-    }
-    assert!(clocks.len() >= 6);
-}
-fn card(text: &str) -> u8 {
-    let bytes = text.as_bytes();
-    let value = b"23456789TJQKA"
-        .iter()
-        .position(|&item| item == bytes[0])
-        .unwrap();
-    let suit = b"shdc".iter().position(|&item| item == bytes[1]).unwrap();
-    (value + 13 * suit) as u8
-}
-fn score(text: &str) -> u32 {
-    rank(&text.split_whitespace().map(card).collect::<Vec<_>>())
-}
-#[test]
-fn table_venue_follows_the_field_and_stack_depth_uses_the_current_blind() {
-    use screen::venue::{depth, Venue};
-    for (count, expected) in [
-        (27, Venue::Opening),
-        (19, Venue::Opening),
-        (18, Venue::Sapphire),
-        (10, Venue::Sapphire),
-        (9, Venue::Ruby),
-        (3, Venue::Ruby),
-        (2, Venue::Crown),
-    ] {
-        assert_eq!(Venue::field(count), expected);
-    }
-    assert_eq!(depth(60000, 400), "150 BB");
-    assert_eq!(depth(59800, 400), "149.5 BB");
-    assert_eq!(depth(59800, 800), "74.8 BB");
-    assert_eq!(depth(100, 20000), "<0.1 BB");
-    assert_eq!(depth(0, 400), "0 BB");
-}
-#[test]
-#[ignore]
-fn measure_full_fields_to_last_player() {
-    let mut rounds = Vec::new();
-    for seed in 0..160 {
-        let mut tour = Tour::new(seed % 2 == 0, seed);
-        loop {
-            let hand = tour.hand.as_ref().unwrap();
-            if !hand.done {
-                let action = hand.ai(&tour.chips, &mut tour.dice);
-                assert!(tour.play(action));
-                continue;
-            }
-            assert_eq!(tour.chips.iter().sum::<i32>(), FIELD as i32 * STACK);
-            if tour.chips.iter().filter(|&&stack| stack > 0).count() == 1 {
-                break;
-            }
-            if tour.chips[0] == 0 {
-                let survivor = tour.chips.iter().position(|&stack| stack > 0).unwrap();
-                let swap_id = |id: &mut usize| {
-                    if *id == 0 {
-                        *id = survivor;
-                    } else if *id == survivor {
-                        *id = 0;
-                    }
-                };
-                tour.chips.swap(0, survivor);
-                for table in &mut tour.tables {
-                    table.ids.iter_mut().for_each(swap_id);
-                    table.marks.iter_mut().for_each(swap_id);
-                    swap_id(&mut table.next_button);
-                }
-                tour.finish = None;
-            }
-            assert!(tour.number < 1000);
-            tour.next();
-        }
-        rounds.push(tour.number);
-    }
-    rounds.sort_unstable();
-    println!(
-        "full tournaments={} median={} p90={} maximum={}",
-        rounds.len(),
-        rounds[79],
-        rounds[143],
-        rounds[159]
-    );
-}
-#[test]
-fn weak_hand_folds_after_multiple_entries_and_after_missing_flop() {
-    let mut stacks = vec![60_000; 5];
-    let mut hand = Hand::start(vec![0, 1, 2, 3, 4], 0, 400, &mut stacks, &mut Dice(713));
-    assert!(hand.play(Move::Call, &mut stacks));
-    assert!(hand.play(Move::Call, &mut stacks));
-    hand.hole[hand.actor] = ["7c", "2d"].map(card);
-    for seed in 1..=128 {
-        assert!(matches!(hand.ai(&stacks, &mut Dice(seed)), Move::Fold));
-    }
-    assert!(hand.play(Move::Call, &mut stacks));
-    assert!(hand.play(Move::Call, &mut stacks));
-    assert!(hand.play(Move::Call, &mut stacks));
-    hand.board = ["Ah", "Ks", "Qd", "9c", "Tc"].map(card);
-    let raiser = hand.actor;
-    let max = hand.max_bet(&stacks);
-    assert!(hand.play(Move::Raise(max), &mut stacks));
-    assert_ne!(hand.actor, raiser);
-    hand.hole[hand.actor] = ["7c", "2d"].map(card);
-    for seed in 1..=128 {
-        assert!(matches!(hand.ai(&stacks, &mut Dice(seed)), Move::Fold));
-    }
-}
-#[test]
-fn heads_up_river_respects_price_and_never_uses_hidden_cards() {
-    let mut stacks = vec![50_000; 2];
-    let mut hand = Hand::start(vec![0, 1], 0, 400, &mut stacks, &mut Dice(4));
-    hand.street = 3;
-    hand.actor = 1;
-    hand.board = ["Ah", "Kd", "Qc", "Js", "2d"].map(card);
-    hand.hole[1] = ["8c", "3d"].map(card);
-    hand.bets = vec![18_000, 0];
-    hand.paid = vec![20_000, 2_000];
-    hand.price = 18_000;
-    stacks[0] = 0;
-    stacks[1] = 18_000;
-    for seed in 1..=16 {
-        assert!(matches!(hand.ai(&stacks, &mut Dice(seed)), Move::Fold));
-        hand.hole[0] = ["Ts", "Td"].map(card);
-        assert!(matches!(hand.ai(&stacks, &mut Dice(seed)), Move::Fold));
-    }
-    hand.hole[1] = ["Th", "5c"].map(card);
-    assert!(matches!(hand.ai(&stacks, &mut Dice(99)), Move::Call));
-    hand.board = ["Ah", "Kh", "Qh", "Jh", "Th"].map(card);
-    hand.hole[1] = ["7s", "2c"].map(card);
-    assert!(matches!(hand.ai(&stacks, &mut Dice(99)), Move::Call));
-}
-#[test]
-fn three_handed_queens_continue_against_shorter_stacks_four_bet_shove() {
-    let mut stacks = vec![50_000, 90_000, 15_000];
-    let mut hand = Hand::start(vec![0, 1, 2], 0, 400, &mut stacks, &mut Dice(23));
-    assert!(hand.play(Move::Raise(900), &mut stacks));
-    assert!(hand.play(Move::Raise(2600), &mut stacks));
-    hand.hole[2] = ["2s", "2d"].map(card);
-    let target = hand.max_bet(&stacks);
-    assert!(hand.play(Move::Raise(target), &mut stacks));
-    assert!(hand.play(Move::Fold, &mut stacks));
-    assert_eq!(hand.actor, 1);
-    hand.hole[1] = ["Qs", "Qh"].map(card);
-    for seed in 1..=64 {
-        assert!(matches!(hand.ai(&stacks, &mut Dice(seed)), Move::Call));
-    }
-}
-#[test]
-fn wsop_2023_ppc_hand_two_obst_folds_suited_queen_four_to_four_bet() {
-    let mut chips = vec![3775000, 5110000, 8935000, 4545000, 7340000];
-    let mut hand = Hand::start(vec![0, 1, 2, 3, 4], 4, 80000, &mut chips, &mut Dice(73));
-    chips[1] -= 40000;
-    hand.ante += 40000;
-    for action in [
-        Move::Raise(170000),
-        Move::Fold,
-        Move::Call,
-        Move::Fold,
-        Move::Raise(875000),
-        Move::Fold,
-        Move::Raise(4990000),
-    ] {
-        assert!(hand.play(action, &mut chips));
-    }
-    assert_eq!(hand.actor, 1);
-    hand.hole[1] = ["Qs", "4s"].map(card);
-    for seed in 1..=64 {
-        assert!(matches!(hand.ai(&chips, &mut Dice(seed)), Move::Fold));
-    }
-}
-#[test]
-fn wsop_2023_ppc_hand_three_shakerchi_folds_ten_deuce_to_river_raise() {
-    let mut chips = vec![4100000, 8775000, 4550000, 8525000, 3750000];
-    let mut hand = Hand::start(vec![0, 1, 2, 3, 4], 4, 100000, &mut chips, &mut Dice(93));
-    chips[1] -= 50000;
-    hand.ante += 50000;
-    hand.hole[1] = ["Ts", "2d"].map(card);
-    hand.board = ["Th", "8c", "5d", "9d", "Jd"].map(card);
-    for action in [
-        Move::Fold,
-        Move::Fold,
-        Move::Raise(200000),
-        Move::Fold,
-        Move::Call,
-        Move::Call,
-        Move::Raise(175000),
-        Move::Call,
-        Move::Call,
-        Move::Call,
-        Move::Raise(225000),
-        Move::Raise(700000),
-    ] {
-        assert!(hand.play(action, &mut chips));
-    }
-    assert_eq!((hand.actor, hand.street, hand.due()), (1, 3, 475000));
-    assert!(matches!(hand.ai(&chips, &mut Dice(7)), Move::Fold));
-}
-#[test]
-fn hidden_runouts_and_pockets_do_not_change_a_flop_decision() {
-    let mut stacks = vec![40_000; 3];
-    let mut hand = Hand::start(vec![0, 1, 2], 0, 400, &mut stacks, &mut Dice(24));
-    while hand.street == 0 {
-        assert!(hand.play(Move::Call, &mut stacks));
-    }
-    let mut alternate = hand.clone();
-    alternate.board.swap(3, 4);
-    for seat in 0..3 {
-        if seat != hand.actor {
-            alternate.hole[seat] = ["As", "Ad"].map(card);
+fn championship_duel_records_the_tournament_finish(){
+    let mut tour=crate::poker::Tour::new(false,307);
+    tour.chips.fill(0);
+    tour.chips[0]=42000;
+    tour.chips[1]=58000;
+    tour.hand.as_mut().unwrap().done=true;
+    let mut state=Session::new(Career{tournament:Some(tour),..Default::default()});
+    state.enter(Mode::Tournament,307);
+    state.key(Input::Ok);
+    for _ in 0..10000{
+        if state.page==Page::Ending{break;}
+        match state.beat{
+            Beat::Choice=>state.auto_action(Move::Call),
+            Beat::Result=>state.key(Input::Ok),
+            _=>state.advance(),
         }
     }
-    for seed in 0..16 {
-        assert_eq!(
-            serde_json::to_string(&hand.ai(&stacks, &mut Dice(seed))).unwrap(),
-            serde_json::to_string(&alternate.ai(&stacks, &mut Dice(seed))).unwrap()
-        );
-    }
+    assert_eq!(state.page,Page::Ending);
+    assert!(!state.career.final_duel);
+    assert!(state.career.championship.is_none());
+    assert!(state.career.tournament.is_none());
+    assert!((1..=2).contains(&state.career.tournament_record.last_place));
+    assert_eq!(state.career.tournament_record.places.iter().sum::<u32>(),1);
 }
+
 #[test]
-fn table_labels_identify_the_actor_action_and_amount() {
-    use dealer::{Announcement, Verb};
-    let mut stacks = vec![30_000; 3];
-    let mut hand = Hand::start(vec![0, 1, 2], 0, 400, &mut stacks, &mut Dice(21));
-    hand.play(Move::Raise(1000), &mut stacks);
-    hand.play(Move::Raise(3000), &mut stacks);
-    hand.play(Move::Call, &mut stacks);
-    assert_eq!(hand.announcements[1].verb, Verb::ThreeBet);
-    assert_eq!(hand.announcements[1].amount, 3000);
-    assert_eq!(hand.announcements[2].verb, Verb::Call);
-    assert_eq!(hand.announcements[2].amount, 2600);
-    let line = Announcement {
-        seat: 2,
-        street: 1,
-        verb: Verb::AllIn,
-        amount: 10_000,
-    };
-    assert_eq!(line.label(false), "ALL IN 10,000");
-    assert_eq!(hand.announcements[1].seat, 1);
-    assert_eq!(hand.announcements[1].label(true), "3-BET 至 3,000");
-    assert_eq!(hand.announcements[2].label(true), "跟注 2,600");
-    assert_eq!(line.label(true), "全下 10,000");
-    assert_eq!(
-        Announcement {
-            verb: Verb::Check,
-            amount: 0,
-            ..line
-        }
-        .label(true),
-        "过牌"
-    );
-}
-#[test]
-fn seat_roles_rotate_and_heads_up_blinds_match_posting() {
-    for size in 2..=9 {
-        for button in 0..size {
-            let mut stacks = vec![60000; size];
-            let hand = Hand::start((0..size).collect(), button, 400, &mut stacks, &mut Dice(71));
-            for seat in 0..size {
-                let role = stats::position(size, button, seat, false);
-                match role {
-                    "BTN/SB" | "SB" => assert_eq!(hand.bets[seat], 200),
-                    "BB" => assert_eq!(hand.bets[seat], 400),
-                    _ => assert_eq!(hand.bets[seat], 0),
-                }
-            }
+fn championship_opponent_is_recorded_separately_from_regular_vega_duels(){
+    let mut tour=crate::poker::Tour::new(false,401);
+    tour.chips.fill(0);
+    tour.chips[0]=42000;
+    tour.chips[7]=58000;
+    tour.hand.as_mut().unwrap().done=true;
+    let mut state=Session::new(Career{tournament:Some(tour),..Default::default()});
+    state.enter(Mode::Tournament,401);
+    state.key(Input::Ok);
+    assert_eq!(state.career.championship_opponent,7);
+    for _ in 0..10000{
+        if state.page==Page::Ending{break;}
+        match state.beat{
+            Beat::Choice=>state.auto_action(Move::Call),
+            Beat::Result=>state.key(Input::Ok),
+            _=>state.advance(),
         }
     }
-}
-#[test]
-fn statistics_count_real_opportunities_and_raw_wins() {
-    let mut stacks = vec![60000; 3];
-    let mut hand = Hand::start(vec![1, 2, 0], 0, 400, &mut stacks, &mut Dice(12));
-    for action in [
-        Move::Raise(900),
-        Move::Fold,
-        Move::Raise(2000),
-        Move::Call,
-        Move::Raise(1200),
-        Move::Fold,
-    ] {
-        assert!(hand.play(action, &mut stacks));
-    }
-    let result = stats::summarize(&hand, stacks[0] - 60000).unwrap();
-    assert_eq!(result.hits, [1, 1, 1, 1, 0, 0]);
-    assert_eq!(result.chances, [1, 1, 1, 1, 1, 0]);
-    assert_eq!(result.win_hits, result.hits);
-    assert_eq!(result.loss_chances, [0; 6]);
-    let mut stacks = vec![60000; 3];
-    let mut walked = Hand::start(vec![1, 2, 0], 0, 400, &mut stacks, &mut Dice(1));
-    walked.play(Move::Fold, &mut stacks);
-    walked.play(Move::Fold, &mut stacks);
-    let result = stats::summarize(&walked, stacks[0] - 60000).unwrap();
-    assert_eq!(result.hits, [0; 6]);
-    assert_eq!(result.chances, [1, 1, 0, 0, 0, 0]);
-}
-#[test]
-fn flop_donk_bet_removes_cbet_opportunity_and_fold_still_saw_flop() {
-    let mut stacks = vec![60000; 2];
-    let mut hand = Hand::start(vec![0, 1], 0, 400, &mut stacks, &mut Dice(17));
-    for action in [Move::Raise(1000), Move::Call, Move::Raise(1500), Move::Fold] {
-        assert!(hand.play(action, &mut stacks));
-    }
-    let result = stats::summarize(&hand, stacks[0] - 60000).unwrap();
-    assert_eq!(result.chances, [1, 1, 0, 0, 1, 0]);
-    assert_eq!(result.loss_hits, result.hits);
-    hand.decisions = None;
-    assert!(stats::summarize(&hand, 0).is_none());
-}
-#[test]
-fn completed_history_survives_disk_resume_without_duplication() {
-    let mut profile = Profile::default();
-    profile.start(true, 700, 31);
-    let tour = profile.tour.as_mut().unwrap();
-    while tour.finish.is_none() {
-        let hand = tour.hand.as_ref().unwrap();
-        if hand.done {
-            tour.next();
-        } else {
-            let action = hand.ai(&tour.chips, &mut tour.dice);
-            tour.play(action);
-        }
-    }
-    let number = tour.number;
-    let place = tour.finish.unwrap();
-    profile.post(3000);
-    profile.post(3001);
-    let temp = tempfile::tempdir().unwrap();
-    let path = temp.path().join("save");
-    profile.store(&path).unwrap();
-    let loaded = Profile::load(&path).unwrap();
-    assert_eq!(loaded.history.len(), 1);
-    assert_eq!(loaded.history[0].place, place);
-    assert_eq!(loaded.history[0].totals.hands, number as u64);
-    let mut view = lobby();
-    let mut loaded = loaded;
-    turn(&mut view, &mut loaded, Button::Y);
-    assert!(view.page == Page::Stats);
-    turn(&mut view, &mut loaded, Button::B);
-    assert!(view.page == Page::Lobby);
-}
-#[test]
-fn best_five_and_kickers() {
-    let groups = [
-        "As Kd 9h 7c 5d 3d 2s",
-        "As Ah 9h 7c 5d 3d 2s",
-        "As Ah 9h 9c 5d 3d 2s",
-        "As Ah Ac 9c 5d 3d 2s",
-        "As 2h 3d 4s 5c Kh Qs",
-        "As 9s 8s 3s 2s Kh Qh",
-        "As Ah Ac Ks Kh Kc 2c",
-        "As Ah Ac Ad 3d 2d 2s",
-        "As 2s 3s 4s 5s Kh Qh",
-    ];
-    for (index, text) in groups.iter().enumerate() {
-        assert_eq!(score(text) >> 20, index as u32);
-    }
-    assert!(score("2s 3h 4d 5s 6c Kh Qh") > score(groups[4]));
-    assert!(score("As Ah 7h 8c 9h Kc 2h") > score("Ac Ad 7h 8c 9h Qc 2h"));
-}
-#[test]
-fn heads_up_blinds_and_action_order() {
-    let mut chips = vec![60000; 2];
-    let mut hand = Hand::start(vec![0, 1], 0, 400, &mut chips, &mut Dice(1));
-    assert_eq!(hand.actor, 0);
-    assert_eq!(hand.ante, 400);
-    assert_eq!(hand.bets, [200, 400]);
-    assert!(hand.play(Move::Call, &mut chips));
-    assert_eq!(hand.actor, 1);
-    assert!(hand.play(Move::Call, &mut chips));
-    assert_eq!((hand.street, hand.actor), (1, 1));
-}
-#[test]
-fn short_raise_does_not_reopen() {
-    let mut chips = vec![4000, 1300, 4000];
-    let mut hand = Hand::start(vec![0, 1, 2], 0, 400, &mut chips, &mut Dice(22));
-    assert!(hand.play(Move::Raise(1000), &mut chips));
-    assert!(hand.play(Move::Raise(1300), &mut chips));
-    assert!(hand.play(Move::Call, &mut chips));
-    assert_eq!(hand.actor, 0);
-    assert!(!hand.may_raise(&chips));
-    assert!(!hand.play(Move::Raise(1900), &mut chips));
-}
-#[test]
-fn layered_pots_and_ante() {
-    let mut chips = vec![300, 700, 1300];
-    let mut hand = Hand::start(vec![0, 1, 2], 0, 100, &mut chips, &mut Dice(4));
-    hand.board = [card("2s"), card("4d"), card("7h"), card("9c"), card("Th")];
-    hand.hole = vec![
-        [card("As"), card("Ah")],
-        [card("Ks"), card("Kh")],
-        [card("Qs"), card("Qh")],
-    ];
-    assert!(hand.play(Move::Raise(300), &mut chips));
-    assert!(hand.play(Move::Raise(700), &mut chips));
-    assert!(hand.play(Move::Call, &mut chips));
-    assert!(hand.done);
-    assert_eq!(chips, [1000, 800, 500]);
-    assert_eq!(hand.pots.len(), 2);
-    assert_eq!(hand.pots[0].shares, vec![(0, 1000)]);
-    assert_eq!(hand.pots[1].shares, vec![(1, 800)]);
-}
-#[test]
-fn all_in_call_and_raise_need_explicit_selection() {
-    for action in [Move::Call, Move::Raise(3000)] {
-        let mut profile = Profile::default();
-        profile.start(false, 0, 11);
-        let tour = profile.tour.as_mut().unwrap();
-        let is_call = matches!(action, Move::Call);
-        tour.chips[0] = if is_call { 300 } else { 3000 };
-        let hand = Hand::start(vec![0, 1], 0, 400, &mut tour.chips, &mut Dice(2));
-        tour.hand = Some(hand);
-        let initial = tour.chips.clone();
-        let mut view = lobby();
-        let first_page = if is_call { Page::Table } else { Page::Raise };
-        view.page = first_page;
-        view.choice = 1;
-        view.amount = 3000;
-        turn(&mut view, &mut profile, Button::A);
-        assert!(view.page == Page::Confirm && view.choice == 0);
-        assert_eq!(profile.tour.as_ref().unwrap().chips, initial);
-        turn(&mut view, &mut profile, Button::A);
-        assert!(first_page == view.page);
-        assert_eq!(profile.tour.as_ref().unwrap().chips, initial);
-        turn(&mut view, &mut profile, Button::A);
-        turn(&mut view, &mut profile, Button::B);
-        assert!(first_page == view.page);
-        assert_eq!(profile.tour.as_ref().unwrap().chips, initial);
-        turn(&mut view, &mut profile, Button::A);
-        turn(&mut view, &mut profile, Button::Right);
-        turn(&mut view, &mut profile, Button::A);
-        let event = profile
-            .tour
-            .as_ref()
-            .unwrap()
-            .hand
-            .as_ref()
-            .unwrap()
-            .all_ins[0];
-        assert_eq!(event.amount, initial[0]);
-        assert_eq!(event.seat, 0);
-        assert_eq!(
-            event.kind,
-            if is_call {
-                poker::AllInKind::Call
-            } else {
-                poker::AllInKind::Raise
-            }
-        );
-        assert!(Shot::AllIn(event).holds() && Shot::Recap.holds() && Shot::Compare(0).holds());
-    }
-}
-#[test]
-fn blinds_record_forced_all_ins_before_any_award() {
-    let mut stacks = vec![100, 600];
-    let hand = Hand::start(vec![0, 1], 0, 400, &mut stacks, &mut Dice(42));
-    assert!(hand.done);
-    assert_eq!(hand.all_ins.len(), 2);
-    assert_eq!(
-        (hand.all_ins[0].kind, hand.all_ins[0].amount),
-        (poker::AllInKind::SmallBlind, 100)
-    );
-    assert_eq!(
-        (hand.all_ins[1].kind, hand.all_ins[1].amount, hand.ante),
-        (poker::AllInKind::BigBlind, 600, 200)
-    );
-    assert!(hand.pots.last().unwrap().refund);
-}
-#[test]
-fn legacy_cooldown_shortens_once_and_preserves_credit() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("save");
-    fs::write(
-        &path,
-        br#"{"bank":4000,"until":9800,"tour":null,"last_place":7,"wins":1}"#,
-    )
-    .unwrap();
-    for _ in 0..2 {
-        let saved = Profile::load(&path).unwrap();
-        assert_eq!((saved.bank, saved.until), (4000, 8600));
-    }
-}
-#[test]
-fn tie_chops_main_pot() {
-    let mut chips = vec![1000; 2];
-    let mut hand = Hand::start(vec![0, 1], 0, 100, &mut chips, &mut Dice(15));
-    hand.board = [card("As"), card("Ks"), card("Qs"), card("Js"), card("Ts")];
-    while !hand.done {
-        hand.play(Move::Call, &mut chips);
-    }
-    assert_eq!(hand.main_winners.len(), 2);
-    assert_eq!(hand.won, vec![100, 200]);
-}
-#[test]
-fn hundreds_are_enforced_and_legacy_stacks_convert_at_the_next_deal() {
-    let mut tour = Tour::new(false, 44);
-    assert!(!tour.play(Move::Raise(950)));
-    let hand = tour.hand.as_ref().unwrap();
-    assert_eq!(hand.raise_target(1237, &tour.chips), 1200);
-    while !tour.hand.as_ref().unwrap().done {
-        tour.play(Move::Call);
-    }
-    let sum = tour.chips.iter().sum::<i32>();
-    let excess = tour.chips[1] - 37;
-    tour.chips[1] = 37;
-    tour.chips[2] += excess;
-    let mut snapshot = serde_json::to_value(&tour).unwrap();
-    snapshot["hand"]
-        .as_object_mut()
-        .unwrap()
-        .remove("chip_unit");
-    let mut resumed: Tour = serde_json::from_value(snapshot).unwrap();
-    assert_eq!(resumed.hand.as_ref().unwrap().chip_unit, 1);
-    resumed.next();
-    assert_eq!(resumed.before.iter().sum::<i32>(), sum);
-    assert!(resumed.before[1] >= 100);
-    assert!(resumed.before.iter().all(|value| value % 100 == 0));
-    assert_eq!(resumed.hand.as_ref().unwrap().chip_unit, 100);
-}
-#[test]
-fn unmade_draws_use_multiple_legal_bet_sizes_and_can_check() {
-    let mut stacks = vec![60000; 2];
-    let mut hand = Hand::start(vec![0, 1], 0, 400, &mut stacks, &mut Dice(70));
-    for action in [Move::Raise(1200), Move::Call, Move::Call] {
-        assert!(hand.play(action, &mut stacks));
-    }
-    hand.board = ["Kh", "8h", "2c", "Js", "Kd"].map(card);
-    hand.hole[hand.actor] = ["6h", "5h"].map(card);
-    let mut sizes = std::collections::HashSet::new();
-    let mut checks = 0;
-    for seed in 0..128 {
-        match hand.ai(&stacks, &mut Dice(seed)) {
-            Move::Raise(target) => {
-                assert_eq!(target % 100, 0);
-                sizes.insert(target);
-            }
-            Move::Call => checks += 1,
-            Move::Fold => panic!("free check"),
-        }
-    }
-    assert!(checks > 0 && sizes.len() >= 2);
-}
-#[test]
-fn championship_time_and_persistent_cooldown() {
-    let mut profile = Profile::default();
-    for (index, place) in [1, 2, 3, 4, 5, 6, 7, 8, 9, 10].into_iter().enumerate() {
-        assert!(profile.start(true, 1000, index as u64));
-        profile.tour.as_mut().unwrap().finish = Some(place);
-        profile.post(1000);
-        profile.post(1000);
-        assert_eq!(
-            profile.bank,
-            [1800, 3000, 3600, 3000, 2400, 1800, 1200, 600, 0, 0][index]
-        );
-    }
-    assert_eq!(profile.until, 1600);
-    assert!(!profile.start(false, 1599, 5));
-    let temp = tempfile::tempdir().unwrap();
-    let path = temp.path().join("save");
-    profile.store(&path).unwrap();
-    let mut loaded = Profile::load(&path).unwrap();
-    assert!(loaded.start(false, 1600, 5));
-    loaded.store(&path).unwrap();
-    assert_eq!(
-        serde_json::to_vec(&loaded).unwrap(),
-        serde_json::to_vec(&Profile::load(&path).unwrap()).unwrap()
-    );
-}
-#[test]
-fn tournaments_preserve_chips_and_finish() {
-    let mut titles = 0;
-    let mut final_tables = 0;
-    let mut payouts = 0;
-    for seed in 0..240 {
-        let mut tour = Tour::new(seed % 2 == 0, seed);
-        while tour.finish.is_none() {
-            let hand = tour.hand.as_ref().unwrap();
-            assert!(tour
-                .chips
-                .iter()
-                .chain(&hand.bets)
-                .chain(&hand.paid)
-                .chain(&hand.won)
-                .all(|amount| amount % 100 == 0));
-            if hand.done {
-                assert_eq!(tour.chips.iter().sum::<i32>(), FIELD as i32 * STACK);
-                assert!(tour.chips.iter().all(|&stack| stack >= 0));
-                if hand.fee > 0 {
-                    payouts += 1;
-                }
-                if tour.tables.len() == 1 {
-                    final_tables += 1;
-                }
-                assert!(tour.number < 1500);
-                tour.next();
-            } else {
-                let action = hand.ai(&tour.chips, &mut tour.dice);
-                assert!(tour.play(action));
-            }
-        }
-        assert_eq!(tour.chips.iter().sum::<i32>(), FIELD as i32 * STACK);
-        if tour.finish == Some(1) {
-            titles += 1;
-        }
-    }
-    assert!(titles > 0 && final_tables > 0 && payouts > 0);
+    assert_eq!(state.career.wins+state.career.losses,0);
+    assert_eq!(state.career.tournament_record.championship_wins+
+        state.career.tournament_record.championship_losses,1);
+    assert_eq!(state.career.tournament_record.last_opponent,7);
+    assert!(!state.career.tournament_record.last_events.is_empty());
 }

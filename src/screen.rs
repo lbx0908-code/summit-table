@@ -1,1019 +1,572 @@
-use crate::broadcast::{seat_position, Broadcast, Shot};
-use crate::{
-    poker::{Move, Tour, NAMES},
-    profile::Profile,
-};
-use fontdue::{Font, FontSettings};
-#[path = "review.rs"]
-mod review;
-#[path = "studio.rs"]
-mod studio;
-#[path = "venue.rs"]
-pub(crate) mod venue;
-use std::collections::HashMap;
-use tiny_skia::{Color, FillRule, Paint, PathBuilder, Pixmap, Rect, Stroke, Transform};
-use venue::{depth, Venue};
+use crate::art::*;
+use crate::broadcast::{best_five,settle_reason};
+use crate::duel::{Beat,Game,Input,Mode,Page,Session,FINALISTS};
+use crate::objects::{Camera,Deck,bankroll,stack};
+use crate::poker::{rank,small_blind,Move,NAMES};
+use tiny_skia::{IntRect,Pixmap,PixmapPaint,Transform,FilterQuality};
+use std::f32::consts::PI;
+mod finals;
 
-const NIGHT: u32 = 0x081920;
-const DEEP: u32 = 0x0d252d;
-const PANEL: u32 = 0x17323b;
-const EDGE: u32 = 0x35505a;
-const IVORY: u32 = 0xf7f1df;
-const MUTE: u32 = 0xa3b8b7;
-const GOLD: u32 = 0xf0c479;
-const BRASS: u32 = 0x8d704b;
-const FELT: u32 = 0x12504c;
-#[derive(Clone, Copy, PartialEq)]
-pub enum Page {
-    Stats,
-    Lobby,
-    Table,
-    Rules,
-    Pause,
-    Raise,
-    Confirm,
-    Result,
-}
-pub struct View {
-    pub stats_tab: usize,
-    pub stats_offset: usize,
-    pub stats_from: Page,
-    pub stats_detail: bool,
-    pub hand_groups: bool,
-    pub show: Broadcast,
-    pub page: Page,
-    pub choice: usize,
-    pub squid: bool,
-    pub zh: bool,
-    pub amount: i32,
-    pub pending: Option<Move>,
-    pub notice: String,
-}
-impl View {
-    pub fn text<'a>(&self, english: &'a str, chinese: &'a str) -> &'a str {
-        if self.zh {
-            chinese
-        } else {
-            english
-        }
-    }
-}
-pub struct Canvas {
-    pub pixels: Pixmap,
-    portraits: Vec<Pixmap>,
-    rails: [Pixmap; 4],
-    font: Font,
-    cache: HashMap<(char, u16), (fontdue::Metrics, Vec<u8>)>,
-}
-fn paint(hex: u32) -> Paint<'static> {
-    let mut brush = Paint::default();
-    brush.anti_alias = true;
-    brush.set_color_rgba8((hex >> 16) as u8, (hex >> 8) as u8, hex as u8, 255);
-    brush
-}
-impl Canvas {
-    pub fn new(width: u32, height: u32) -> Self {
-        let font = Font::from_bytes(
-            include_bytes!("../assets/scoreboard.ttf") as &[u8],
-            FontSettings::default(),
-        )
-        .unwrap();
-        let atlas =
-            Pixmap::decode_png(include_bytes!("../assets/portraits.png")).expect("portrait atlas");
-        let portraits = (0..27u32)
-            .map(|id| {
-                let side = atlas.width() / 6 - 3;
-                atlas
-                    .clone_rect(
-                        tiny_skia::IntRect::from_xywh(
-                            (atlas.width() * (id % 6) / 6 + 1) as i32,
-                            (atlas.height() * (id / 6) / 6 + 1) as i32,
-                            side,
-                            side,
-                        )
-                        .unwrap(),
-                    )
-                    .unwrap()
-            })
-            .collect();
-        Self {
-            rails: [
-                &include_bytes!("../assets/championship-table.png")[..],
-                &include_bytes!("../assets/sapphire-table.png")[..],
-                &include_bytes!("../assets/ruby-table.png")[..],
-                &include_bytes!("../assets/crown-table.png")[..],
-            ]
-            .map(|image| Pixmap::decode_png(image).expect("tournament table")),
-            portraits,
-            pixels: Pixmap::new(width, height).unwrap(),
-            font,
-            cache: HashMap::new(),
-        }
-    }
-    fn rect(&mut self, x: f32, y: f32, w: f32, h: f32, hex: u32) {
-        if let Some(rect) = Rect::from_xywh(x, y, w, h) {
-            self.pixels
-                .fill_rect(rect, &paint(hex), Transform::identity(), None);
-        }
-    }
-    fn oval(&mut self, cx: f32, cy: f32, rx: f32, ry: f32, hex: u32) {
-        let rect = Rect::from_xywh(cx - rx, cy - ry, 2. * rx, 2. * ry).unwrap();
-        let path = PathBuilder::from_oval(rect).unwrap();
-        self.pixels.fill_path(
-            &path,
-            &paint(hex),
-            FillRule::Winding,
-            Transform::identity(),
-            None,
-        );
-    }
-    fn line(&mut self, points: &[(f32, f32)], width: f32, hex: u32) {
-        let mut path = PathBuilder::new();
-        path.move_to(points[0].0, points[0].1);
-        for &(x, y) in &points[1..] {
-            path.line_to(x, y);
-        }
-        self.pixels.stroke_path(
-            &path.finish().unwrap(),
-            &paint(hex),
-            &Stroke {
-                width,
-                ..Default::default()
-            },
-            Transform::identity(),
-            None,
-        );
-    }
-    fn chip(&mut self, cx: f32, cy: f32, radius: f32) {
-        self.oval(cx, cy + radius * 0.06, radius, radius, NIGHT);
-        self.oval(cx, cy, radius, radius, BRASS);
-        self.oval(cx, cy, radius * 0.95, radius * 0.95, DEEP);
-        for index in 0..16 {
-            let angle = index as f32 * std::f32::consts::TAU / 16.;
-            self.line(
-                &[
-                    (
-                        cx + radius * 0.79 * angle.cos(),
-                        cy + radius * 0.79 * angle.sin(),
-                    ),
-                    (
-                        cx + radius * 0.95 * angle.cos(),
-                        cy + radius * 0.95 * angle.sin(),
-                    ),
-                ],
-                radius * 0.08,
-                GOLD,
-            );
-        }
-        self.oval(cx, cy, radius * 0.74, radius * 0.74, BRASS);
-        self.oval(cx, cy, radius * 0.71, radius * 0.71, FELT);
-        self.line(
-            &[
-                (cx - radius * 0.53, cy + radius * 0.27),
-                (cx - radius * 0.15, cy - radius * 0.30),
-                (cx, cy - radius * 0.10),
-                (cx + radius * 0.13, cy - radius * 0.36),
-                (cx + radius * 0.51, cy + radius * 0.27),
-                (cx - radius * 0.53, cy + radius * 0.27),
-            ],
-            radius * 0.045,
-            GOLD,
-        );
-        self.line(
-            &[
-                (cx - radius * 0.23, cy + radius * 0.12),
-                (cx - radius * 0.04, cy - radius * 0.14),
-            ],
-            radius * 0.03,
-            GOLD,
-        );
-    }
-    fn width(&self, text: &str, size: u16) -> i32 {
-        text.chars()
-            .map(|ch| self.font.metrics(ch, size as f32).advance_width.round() as i32)
-            .sum()
-    }
-    fn label(&mut self, x: i32, y: i32, text: &str, size: u16, hex: u32) {
-        let mut cursor = x;
-        let stride = self.pixels.width() as i32;
-        let height = self.pixels.height() as i32;
-        for ch in text.chars() {
-            let (metrics, bitmap) = self
-                .cache
-                .entry((ch, size))
-                .or_insert_with(|| self.font.rasterize(ch, size as f32));
-            let left = cursor + metrics.xmin;
-            let top = y + size as i32 - metrics.height as i32 - metrics.ymin;
-            let data = self.pixels.data_mut();
-            for row in 0..metrics.height {
-                let py = top + row as i32;
-                if !(0..height).contains(&py) {
-                    continue;
-                }
-                for col in 0..metrics.width {
-                    let px = left + col as i32;
-                    if !(0..stride).contains(&px) {
-                        continue;
-                    }
-                    let alpha = bitmap[row * metrics.width + col] as u32;
-                    if alpha == 0 {
-                        continue;
-                    }
-                    let index = ((py * stride + px) * 4) as usize;
-                    for (channel, shift) in [16, 8, 0].iter().enumerate() {
-                        data[index + channel] = (((hex >> shift & 255) * alpha
-                            + data[index + channel] as u32 * (255 - alpha)
-                            + 127)
-                            / 255) as u8;
-                    }
-                }
-            }
-            cursor += metrics.advance_width.round() as i32;
-        }
-    }
-    fn center(&mut self, x: i32, y: i32, text: &str, size: u16, hex: u32) {
-        self.label(x - self.width(text, size) / 2, y, text, size, hex);
-    }
-    fn right(&mut self, x: i32, y: i32, text: &str, size: u16, hex: u32) {
-        self.label(x - self.width(text, size), y, text, size, hex);
-    }
-    fn button(&mut self, x: i32, y: i32, w: i32, text: &str, active: bool) {
-        self.rect(
-            x as f32,
-            y as f32,
-            w as f32,
-            37.,
-            if active { GOLD } else { PANEL },
-        );
-        self.center(
-            x + w / 2,
-            y + 6,
-            text,
-            17,
-            if active { NIGHT } else { IVORY },
-        );
-    }
-    fn card(&mut self, x: i32, y: i32, card: Option<u8>, w: i32, h: i32) {
-        let Some(card) = card else {
-            self.rect(x as f32, y as f32, w as f32, h as f32, 0x32706a);
-            self.rect(
-                x as f32 + 1.,
-                y as f32 + 1.,
-                (w - 2) as f32,
-                (h - 2) as f32,
-                0x16443f,
-            );
-            self.center(x + w / 2, y + h / 2 - 6, "·", 14, 0x54817b);
-            return;
-        };
-        self.rect(x as f32 + 2., y as f32 + 3., w as f32, h as f32, 0x0b302f);
-        self.rect(x as f32, y as f32, w as f32, h as f32, IVORY);
-        let suit = (card / 13) as usize;
-        let color = if suit == 1 || suit == 2 {
-            0xa63435
-        } else {
-            NIGHT
-        };
-        let ranks = [
-            "2", "3", "4", "5", "6", "7", "8", "9", "10", "J", "Q", "K", "A",
-        ];
-        self.label(
-            x + 4,
-            y,
-            ranks[(card % 13) as usize],
-            (h as f32 * 0.39) as u16,
-            color,
-        );
-        self.right(
-            x + w - 4,
-            y + h / 2 - 2,
-            ["♠", "♥", "♦", "♣"][suit],
-            (h as f32 * 0.37) as u16,
-            color,
-        );
-    }
-    fn header(&mut self, view: &View, right: &str) {
-        self.rect(0., 0., 640., 42., DEEP);
-        self.rect(0., 41., 640., 1., BRASS);
-        self.chip(23., 20., 12.);
-        self.label(44, 8, view.text("SUMMIT TABLE", "巅峰牌桌"), 18, IVORY);
-        self.right(623, 11, right, 14, GOLD);
-    }
-    pub fn draw(&mut self, profile: &Profile, view: &View, instant: u64) {
-        let tr = |en, zh| view.text(en, zh);
-        self.pixels.fill(Color::from_rgba8(8, 25, 32, 255));
-        match view.page {
-            Page::Stats => self.review(profile, view),
-            Page::Lobby => {
-                self.header(view, tr("TOURNAMENT LOBBY", "赛事大厅"));
-                for index in 0..6 {
-                    self.line(
-                        &[
-                            (380. + index as f32 * 35., 47.),
-                            (240. + index as f32 * 35., 250.),
-                        ],
-                        1.,
-                        PANEL,
-                    );
-                }
-                self.chip(501., 150., 78.);
-                self.label(32, 68, "SUMMIT  /  CHAMPIONSHIP", 15, GOLD);
-                self.label(28, 94, tr("Main Event", "巅峰主赛事"), 48, IVORY);
-                self.label(
-                    32,
-                    172,
-                    tr("27 seats  /  No-limit Hold’em", "27 席  /  无限注德州扑克"),
-                    20,
-                    MUTE,
-                );
-                self.rect(30., 220., 580., 1., BRASS);
-                self.label(32, 232, tr("STARTING STACK", "起始筹码"), 14, MUTE);
-                self.label(32, 250, "60,000", 26, IVORY);
-                self.label(258, 232, tr("TIME BANK", "时间余额"), 14, MUTE);
-                self.label(258, 250, &format!("{} min", profile.bank / 60), 26, GOLD);
-                self.label(488, 232, tr("TITLES", "冠军次数"), 14, MUTE);
-                self.label(488, 250, &format!("{:02}", profile.wins), 26, IVORY);
-                let remaining = profile.until.saturating_sub(instant);
-                let start = if remaining > 0 {
-                    format!(
-                        "{}  {:02}:{:02}",
-                        tr("Cooldown", "冷却中"),
-                        remaining / 60,
-                        remaining % 60
-                    )
-                } else if profile.tour.is_some() {
-                    tr("Resume tournament", "继续锦标赛").into()
-                } else {
-                    tr("Enter tournament", "进入锦标赛").into()
-                };
-                self.button(30, 309, 580, &start, view.choice == 0);
-                self.button(
-                    30,
-                    354,
-                    282,
-                    if view.squid {
-                        tr("Squid table  ·  ON", "鱿鱼局  ·  开")
-                    } else {
-                        tr("Squid table  ·  OFF", "鱿鱼局  ·  关")
-                    },
-                    view.choice == 1,
-                );
-                self.button(
-                    328,
-                    354,
-                    282,
-                    tr("Tournament rules", "赛事规则"),
-                    view.choice == 2,
-                );
-                self.button(
-                    30,
-                    398,
-                    580,
-                    tr("Statistics and history", "数据复盘与历史战绩"),
-                    view.choice == 3,
-                );
-                self.label(
-                    30,
-                    447,
-                    tr(
-                        "Y / U  Statistics     A  Enter     B  Exit",
-                        "Y / U  数据复盘     A  确认     B  退出",
-                    ),
-                    15,
-                    MUTE,
-                );
-            }
-            Page::Table | Page::Raise | Page::Confirm => {
-                let tour = profile
-                    .tour
-                    .as_ref()
-                    .or(profile.final_replay.as_ref())
-                    .unwrap();
-                if matches!(view.show.shots.front(), Some(Shot::Recap | Shot::Runout(_))) {
-                    let visible = match view.show.shots.front() {
-                        Some(Shot::Runout(street)) => [0, 3, 4, 5][*street],
-                        _ => 5,
-                    };
-                    self.spread(
-                        tour,
-                        view,
-                        visible,
-                        matches!(view.show.shots.front(), Some(Shot::Recap)),
-                    );
-                } else if let Some(shot) = view.show.shots.front() {
-                    self.studio(tour, view, shot);
-                } else {
-                    self.table(tour, view);
-                }
-                if view.page == Page::Confirm {
-                    let hand = tour.hand.as_ref().unwrap();
-                    self.rect(39., 86., 562., 302., 0xd99863);
-                    self.rect(42., 89., 556., 296., 0x251d22);
-                    self.rect(42., 89., 556., 8., 0xd56346);
-                    self.center(
-                        320,
-                        109,
-                        tr("ALL IN   /   CONFIRM", "ALL IN   /   全下确认"),
-                        27,
-                        GOLD,
-                    );
-                    self.center(
-                        320,
-                        161,
-                        &format!(
-                            "{}  {}",
-                            tr("Your remaining stack", "你仅剩的筹码"),
-                            money(tour.chips[0])
-                        ),
-                        24,
-                        IVORY,
-                    );
-                    let line = match view.pending {
-                        Some(Move::Raise(total)) => format!(
-                            "{} {}  ·  {} {}",
-                            tr("Add", "再投入"),
-                            money(tour.chips[0]),
-                            tr("Raise to", "加注至"),
-                            money(total)
-                        ),
-                        _ => format!(
-                            "{} {}  ·  {} {}",
-                            tr("Facing", "需跟注"),
-                            money(hand.due()),
-                            tr("You pay", "实际投入"),
-                            money(tour.chips[0])
-                        ),
-                    };
-                    self.center(320, 213, &line, 18, IVORY);
-                    self.center(
-                        320,
-                        250,
-                        tr(
-                            "You will have 0 behind. You stay in this hand.",
-                            "确认后剩余 0 筹码，你将留在本手争池。",
-                        ),
-                        16,
-                        MUTE,
-                    );
-                    self.button(65, 307, 246, tr("Back", "返回"), view.choice == 0);
-                    self.button(
-                        329,
-                        307,
-                        246,
-                        tr("Confirm ALL IN", "确认全下"),
-                        view.choice == 1,
-                    );
-                    self.center(
-                        320,
-                        352,
-                        tr(
-                            "← / →  Select    A  Confirm    B  Back",
-                            "← / →  选择    A  确认    B  返回",
-                        ),
-                        14,
-                        MUTE,
-                    );
-                } else if view.page == Page::Raise {
-                    self.rect(84., 133., 472., 197., BRASS);
-                    self.rect(86., 135., 468., 193., DEEP);
-                    self.center(
-                        320,
-                        145,
-                        if view.amount == tour.hand.as_ref().unwrap().max_bet(&tour.chips) {
-                            tr("ALL IN   /   RAISE TO", "全下   /   加注至")
-                        } else {
-                            tr("RAISE TO", "加注至")
-                        },
-                        18,
-                        GOLD,
-                    );
-                    self.center(320, 171, &money(view.amount), 43, GOLD);
-                    self.center(
-                        320,
-                        238,
-                        tr(
-                            "← / →   100 chips      ↑ / ↓   one big blind",
-                            "← / →  调整 100 筹码      ↑ / ↓  一个大盲",
-                        ),
-                        16,
-                        IVORY,
-                    );
-                    self.center(
-                        320,
-                        278,
-                        tr(
-                            "A  Confirm wager       B  Back",
-                            "A  确认下注       B  返回",
-                        ),
-                        17,
-                        IVORY,
-                    );
-                }
-            }
-            Page::Rules => {
-                self.header(view, tr("TOURNAMENT RULES", "赛事规则"));
-                let groups = [
-                    (
-                        tr("Freezeout", "冻结赛制"),
-                        tr(
-                            "27 seats × 60,000. No re-entry. One champion.",
-                            "27 人各 60,000 筹码，一次参赛机会，最后一人夺冠。",
-                        ),
-                    ),
-                    (
-                        tr("Blinds and tables", "盲注与并桌"),
-                        tr(
-                            "Blinds rise every four hands. Chip denomination: 100.",
-                            "每四手升盲，最小筹码为 100，余九人进决赛桌。",
-                        ),
-                    ),
-                    (
-                        tr("Squid tokens", "鱿鱼标记"),
-                        tr(
-                            "Win the main pot outright for a token. Ties skip.",
-                            "独赢主池得一枚标记，平分无标记，每人限一枚。",
-                        ),
-                    ),
-                    (
-                        tr("Last without a token", "最后一位无标记者"),
-                        tr(
-                            "Pay each holder one starting BB of this token round.",
-                            "向持标记者各付本轮起始的一个大盲，最多付剩余筹码。",
-                        ),
-                    ),
-                    (
-                        tr("Round reset", "轮次重置"),
-                        tr(
-                            "Reset after a payout or when the table changes.",
-                            "结算或同桌人员变化即开新轮。鱿鱼局可在赛前开关。",
-                        ),
-                    ),
-                    (
-                        tr("Time bank", "时间余额"),
-                        tr(
-                            "Top three: +30 / +20 / +10 min. Others: 10 min cooldown.",
-                            "冠亚季军各奖 30 / 20 / 10 分钟，其余冷却 10 分钟，余额先抵。",
-                        ),
-                    ),
-                ];
-                for (index, (head, body)) in groups.iter().enumerate() {
-                    let top = 55 + index as i32 * 61;
-                    self.label(28, top, head, 18, GOLD);
-                    self.label(28, top + 25, body, 15, IVORY);
-                }
-                self.label(28, 440, tr("A / B   Back", "A / B   返回"), 16, MUTE);
-            }
-            Page::Pause | Page::Result => {
-                self.header(view, tr("MAIN EVENT", "巅峰主赛事"));
-                self.chip(320., 124., 52.);
-                if view.page == Page::Pause {
-                    self.center(320, 200, tr("Tournament paused", "比赛已暂停"), 34, IVORY);
-                    self.center(
-                        320,
-                        262,
-                        tr("Your current hand is saved.", "本手牌和筹码均已保存。"),
-                        17,
-                        MUTE,
-                    );
-                    self.button(
-                        110,
-                        320,
-                        420,
-                        tr("Return to table", "回到牌桌"),
-                        view.choice == 0,
-                    );
-                    self.button(
-                        110,
-                        367,
-                        420,
-                        tr("Save and return to lobby", "存档并回大厅"),
-                        view.choice == 1,
-                    );
-                } else {
-                    let place = profile.last_place.unwrap_or(1);
-                    let result = if place == 1 {
-                        tr("Champion", "赛事冠军").into()
-                    } else {
-                        format!("{}  #{}", tr("Finish", "最终名次"), place)
-                    };
-                    self.center(320, 201, &result, 40, GOLD);
-                    let note = if profile.last_prize > 0 {
-                        format!(
-                            "{}   +{} min",
-                            tr("Podium time credit", "本次名次奖励"),
-                            profile.last_prize / 60
-                        )
-                    } else {
-                        format!(
-                            "{}  {} min",
-                            tr("Remaining cooldown", "剩余冷却"),
-                            profile.until.saturating_sub(instant).div_ceil(60)
-                        )
-                    };
-                    self.center(320, 267, &note, 19, IVORY);
-                    self.center(
-                        320,
-                        305,
-                        &format!("{}  {} min", tr("Bank", "时间余额"), profile.bank / 60),
-                        16,
-                        MUTE,
-                    );
-                    self.button(110, 376, 420, tr("Return to lobby", "回到赛事大厅"), true);
-                }
-            }
-        }
-        if !view.notice.is_empty() {
-            self.rect(0., 449., 640., 31., 0x703a37);
-            self.center(320, 454, &view.notice, 14, IVORY);
-        }
-    }
-    fn table(&mut self, tour: &Tour, view: &View) {
-        let tr = |en, zh| view.text(en, zh);
-        let hand = tour.hand.as_ref().unwrap();
-        let hero = hand.ids.iter().position(|&id| id == 0).unwrap();
-        let entrants = tour.before.iter().filter(|&&stack| stack > 0).count();
-        let venue = Venue::field(entrants);
-        let stage = match venue {
-            Venue::Crown => tr("HEADS-UP", "冠军单挑"),
-            Venue::Ruby => tr("FINAL TABLE", "决赛桌"),
-            Venue::Sapphire => tr("LAST TWO TABLES", "最后两桌"),
-            Venue::Opening => tr("MAIN EVENT", "主赛事"),
-        };
-        self.venue_header(
-            venue,
-            view,
-            &format!("{}  /  {}  {:02}", stage, tr("HAND", "手牌"), tour.number),
-        );
-        self.label(
-            17,
-            47,
-            &format!(
-                "LV {:02}   {} / {}",
-                tour.level() + 1,
-                money(if hand.chip_unit == 1 {
-                    hand.bb / 2
-                } else {
-                    crate::poker::small_blind(hand.bb)
-                }),
-                money(hand.bb)
-            ),
-            15,
-            IVORY,
-        );
-        self.right(
-            623,
-            47,
-            &format!(
-                "{} / 27   ·   {}",
-                entrants,
-                if tour.squid {
-                    tr("SQUID", "鱿鱼局")
-                } else {
-                    tr("CLASSIC", "常规赛")
-                }
-            ),
-            15,
-            GOLD,
-        );
-        self.venue_table(venue, 73);
-        for index in 0..hand.ids.len() {
-            let id = hand.ids[index];
-            let (x, y) = seat_position(hand, index);
-            let active = !hand.done && hand.actor == index;
-            let out = hand.done && tour.chips[id] == 0;
-            let lit = hand.live[index] && !out;
-            let marked = tour.tables[0].marks.contains(&id);
-            let edge = if active {
-                GOLD
-            } else if lit {
-                0xa2e6ca
-            } else {
-                0x38434a
-            };
-            self.rect((x - 62) as f32, (y - 20) as f32, 124., 45., edge);
-            self.rect(
-                (x - 61) as f32,
-                (y - 19) as f32,
-                122.,
-                43.,
-                if active {
-                    0xf1cf83
-                } else if lit {
-                    venue.seat_fill()
-                } else {
-                    0x172028
-                },
-            );
-            self.portrait(id, x - 60, y - 18, 40);
-            self.flag(id, x - 59, y + 11, 16);
-            if !lit {
-                self.dim_portrait(x - 60, y - 18, 40);
-            }
-            let role = crate::stats::position(hand.ids.len(), hand.button, index, view.zh);
-            let role_width = self.width(role, 13) + 10;
-            let role_x = if id == 0 { x + 62 - role_width } else { x - 62 };
-            self.rect(
-                role_x as f32,
-                (y - 36) as f32,
-                role_width as f32,
-                16.,
-                if index == hand.button { BRASS } else { PANEL },
-            );
-            self.label(role_x + 5, y - 37, role, 13, IVORY);
-            if let Some(line) = hand.announcements.iter().rev().find(|line| {
-                line.seat == index
-                    && (line.street == hand.street || Some(*line) == hand.announcements.last())
-            }) {
-                use crate::dealer::Verb::*;
-                let color = match line.verb {
-                    Raise | ThreeBet | Bet => 0xf3bd77,
-                    AllIn | AllInCall | SmallBlind | BigBlind => 0xff937e,
-                    Call => 0x97d8cd,
-                    _ => 0xbacac7,
-                };
-                let label = line.label(view.zh);
-                let size = if self.width(&label, 14) > 118 { 12 } else { 14 };
-                self.rect((x - 61) as f32, (y + 25) as f32, 122., 19., 0x0e2027);
-                self.center(x, y + 25, &label, size, color);
-            }
-            let name = if id == 0 { tr("YOU", "你") } else { NAMES[id] };
-            self.center(
-                x + 20,
-                y - 20,
-                &format!("{} {name}{}", index + 1, if marked { " ◆" } else { "" }),
-                14,
-                if lit { NIGHT } else { 0x9da9ad },
-            );
-            let stack = if out {
-                tr("OUT", "已淘汰").into()
-            } else if !hand.done && hand.live[index] && tour.chips[id] == 0 {
-                "ALL IN".into()
-            } else if !hand.live[index] {
-                tr("Folded", "已弃牌").into()
-            } else {
-                money(tour.chips[id])
-            };
-            self.center(x + 20, y - 5, &stack, 13, if lit { NIGHT } else { MUTE });
-            self.center(
-                x + 20,
-                y + 8,
-                &depth(tour.chips[id], hand.bb),
-                13,
-                if lit { NIGHT } else { MUTE },
-            );
-            if active && id != 0 {
-                self.rect(
-                    (x - 61) as f32,
-                    (y + 22) as f32,
-                    122. * (1. - view.show.think / view.show.budget.max(0.01)).clamp(0., 1.),
-                    3.,
-                    GOLD,
-                );
-            }
-        }
-        let pot = hand.paid.iter().sum::<i32>() + hand.ante;
-        self.center(
-            320,
-            151,
-            &format!("{}  {}", tr("POT", "底池"), money(pot)),
-            21,
-            IVORY,
-        );
-        for index in 0..5 {
-            self.card(
-                216 + index as i32 * 43,
-                190,
-                (index < hand.visible()).then_some(hand.board[index]),
-                37,
-                50,
-            );
-        }
-        for (index, card) in hand.hole[hero].iter().enumerate() {
-            self.card(280 + index as i32 * 41, 246, Some(*card), 36, 48);
-        }
-        if let Some((seat, amount, age)) = view.show.bet {
-            self.chip_flight(seat_position(hand, seat), (320, 177), age / 0.60, amount);
-        }
-        self.rect(0., 349., 640., 1., EDGE);
-        let info = if hand.done {
-            let names = hand
-                .main_winners
-                .iter()
-                .map(|&seat| {
-                    if hand.ids[seat] == 0 {
-                        tr("You", "你")
-                    } else {
-                        NAMES[hand.ids[seat]]
-                    }
-                })
-                .collect::<Vec<_>>()
-                .join(" / ");
-            let mut result = format!("{}  {}", names, tr("win main pot", "赢得主池"));
-            if hand.showdown && hand.main_winners.len() == 1 {
-                let seat = hand.main_winners[0];
-                let mut cards = hand.board.to_vec();
-                cards.extend(hand.hole[seat]);
-                let labels = [
-                    tr("High card", "高牌"),
-                    tr("Pair", "一对"),
-                    tr("Two pair", "两对"),
-                    tr("Trips", "三条"),
-                    tr("Straight", "顺子"),
-                    tr("Flush", "同花"),
-                    tr("Full house", "葫芦"),
-                    tr("Quads", "四条"),
-                    tr("Straight flush", "同花顺"),
-                ];
-                result.push_str(&format!(
-                    " · {}",
-                    labels[(crate::poker::rank(&cards) >> 20) as usize]
-                ));
-            }
-            result
-        } else if hand.ids[hand.actor] == 0 {
-            format!(
-                "{}   ·   {} {}",
-                tr("Your action", "轮到你行动"),
-                tr("To call", "需跟注"),
-                money(hand.due().min(tour.chips[0]))
-            )
-        } else {
-            format!(
-                "{}   ·   {}   {} s",
-                NAMES[hand.ids[hand.actor]],
-                tr("Thinking", "思考中"),
-                (view.show.budget - view.show.think).max(0.).ceil() as u32
-            )
-        };
-        self.center(320, 355, &info, 17, IVORY);
-        if hand.done {
-            let extra = if let Some(debtor) = hand.debtor {
-                format!(
-                    "{}  ·  {} −{}",
-                    tr("Squid payout", "鱿鱼结算"),
-                    NAMES[debtor],
-                    money(hand.fee)
-                )
-            } else if hand.showdown {
-                hand.main_winners
-                    .iter()
-                    .take(2)
-                    .map(|&seat| {
-                        format!(
-                            "{} {}",
-                            NAMES[hand.ids[seat]],
-                            hand.hole[seat].map(card_text).join(" ")
-                        )
-                    })
-                    .collect::<Vec<_>>()
-                    .join("  /  ")
-            } else {
-                tr("Uncontested pot", "其余选手已弃牌").into()
-            };
-            self.center(320, 383, &extra, 15, MUTE);
-            self.button(24, 409, 592, tr("Next hand", "下一手"), true);
-        } else {
-            let last = hand
-                .last
-                .map(|(id, action, paid)| {
-                    format!(
-                        "{}  {}{}",
-                        NAMES[id],
-                        match action {
-                            Move::Fold => tr("folds", "弃牌"),
-                            Move::Call if paid == 0 => tr("checks", "过牌"),
-                            Move::Call => tr("calls", "跟注"),
-                            Move::Raise(_) => tr("raises", "加注至"),
-                        },
-                        match action {
-                            Move::Raise(to) => format!(" {}", money(to)),
-                            Move::Call if paid > 0 => format!(" {}", money(paid)),
-                            _ => "".into(),
-                        }
-                    )
-                })
-                .unwrap_or_else(|| tr("Blinds and ante posted", "盲注和前注已投入底池").into());
-            let line = hand
-                .announcements
-                .last()
-                .map(|line| {
-                    format!(
-                        "{} {}   ·   {}    {}",
-                        tr("Seat", "座位"),
-                        line.seat + 1,
-                        NAMES[hand.ids[line.seat]],
-                        line.label(view.zh)
-                    )
-                })
-                .unwrap_or(last);
-            self.center(320, 383, &line, 16, GOLD);
-            let options = [
-                tr("Fold", "弃牌"),
-                if hand.ids[hand.actor] == 0 && hand.due() >= tour.chips[0] {
-                    tr("Call ALL IN", "全下跟注")
-                } else if hand.due() == 0 {
-                    tr("Check", "过牌")
-                } else {
-                    tr("Call", "跟注")
-                },
-                if hand.may_raise(&tour.chips) {
-                    tr("Raise", "加注")
-                } else {
-                    tr("Raise  —", "加注  —")
-                },
-            ];
-            for (index, option) in options.iter().enumerate() {
-                self.button(
-                    22 + index as i32 * 201,
-                    409,
-                    193,
-                    option,
-                    view.page == Page::Table && hand.ids[hand.actor] == 0 && view.choice == index,
-                );
-            }
-        }
-        self.label(
-            22,
-            453,
-            tr(
-                "B  Pause     X  Sound     Y / U  Stats",
-                "B  暂停     X  音效     Y / U  复盘",
-            ),
-            14,
-            MUTE,
-        );
-        self.right(
-            618,
-            453,
-            if tour.squid {
-                tr("◆  Squid token", "◆  鱿鱼标记")
-            } else {
-                tr("D  Dealer", "D  庄位")
-            },
-            14,
-            MUTE,
-        );
-    }
-    pub fn art(&mut self, icon: bool) {
-        let width = self.pixels.width() as f32;
-        let height = self.pixels.height() as f32;
-        self.pixels.fill(Color::from_rgba8(12, 43, 47, 255));
-        for index in -10..30 {
-            let start = index as f32 * 57.;
-            self.line(
-                &[(start, 0.), (start - height * 0.65, height)],
-                2.,
-                0x1b4345,
-            );
-        }
-        if icon {
-            self.chip(width * 0.5, height * 0.5, height * 0.41);
-        } else {
-            self.oval(
-                width * 0.77,
-                height * 0.91,
-                width * 0.58,
-                height * 0.69,
-                BRASS,
-            );
-            self.oval(
-                width * 0.77,
-                height * 0.91,
-                width * 0.574,
-                height * 0.68,
-                PANEL,
-            );
-            self.oval(
-                width * 0.77,
-                height * 0.91,
-                width * 0.55,
-                height * 0.62,
-                FELT,
-            );
-            self.chip(width * 0.75, height * 0.53, height * 0.30);
-            self.label(64, 94, "S U M M I T    T A B L E", 26, GOLD);
-            self.label(57, 154, "巅峰牌桌", 100, IVORY);
-            self.label(66, 319, "NO-LIMIT HOLD’EM", 32, GOLD);
-            self.line(&[(69., 401.), (445., 401.)], 2., BRASS);
-            self.label(68, 434, "27 SEATS   /   ONE CHAMPION", 23, IVORY);
-        }
-    }
-}
-pub fn money(value: i32) -> String {
-    let s = value.to_string();
-    let mut result = String::new();
-    for (index, ch) in s.chars().enumerate() {
-        if index > 0 && (s.len() - index) % 3 == 0 {
-            result.push(',');
-        }
-        result.push(ch);
+pub fn money(value:i32)->String{
+    let digits=value.unsigned_abs().to_string();
+    let mut result=String::new();
+    if value<0{result.push('−');}
+    for (index,character) in digits.chars().enumerate(){
+        if index!=0 && (digits.len()-index)%3==0{result.push(',');}
+        result.push(character);
     }
     result
 }
-fn card_text(value: u8) -> String {
-    format!(
-        "{}{}",
-        ["2", "3", "4", "5", "6", "7", "8", "9", "10", "J", "Q", "K", "A"][(value % 13) as usize],
-        ["♠", "♥", "♦", "♣"][(value / 13) as usize]
-    )
+fn depth(chips:i32,bb:i32)->String{
+    let units=(chips*10+bb/2)/bb;
+    if units==0 && chips>0{"<0.1 BB".into()}else if units%10==0{format!("{} BB",units/10)}else{format!("{}.{} BB",units/10,units%10)}
+}
+fn pot_odds(game:&Game)->Option<String>{
+    let call=game.hand.due().min(game.chips[0]);
+    if call<=0{return None;}
+    let total=game.pot()+call;
+    if total<=0{return None;}
+    let percent=(call*100+total/2)/total;
+    Some(format!("跟注 {}  ·  底池赔率 {}%",money(call),percent))
+}
+fn category(score:u32)->&'static str{
+    ["高牌","一对","两对","三条","顺子","同花","葫芦","四条","同花顺"][(score>>20) as usize]
+}
+fn player(state:&Session,seat:usize)->String{
+    if seat==0{"你".into()}
+    else if state.career.final_duel{crate::poker::NAMES[state.career.championship_opponent].into()}
+    else{"Vega".into()}
+}
+fn tournament(state:&Session)->bool{state.mode==Mode::Tournament}
+pub(crate) fn player_name(state:&Session,seat:usize)->&'static str{
+    let id=state.table_player(seat);
+    if tournament(state){NAMES[id]}else{FINALISTS[id]}
+}
+pub(crate) fn opponent_style(state:&Session,seat:usize)->&'static str{
+    crate::strategy::style(state.table_player(seat))
+}
+fn stage(visible:usize)->&'static str{match visible{3=>"翻牌",4=>"转牌",5=>"河牌",_=>"翻牌前"}}
+fn button_role(game:&Game,seat:usize)->&'static str{
+    if game.hand.button==seat{"庄家 · 小盲"}else{"大盲"}
+}
+fn banner(state:&Session,game:&Game)->String{
+    let hand=&game.hand;
+    if let Some(line)=hand.announcements.last(){
+        return format!("{}  {}",player(state,line.seat),line.label(true));
+    }
+    if let Some(event)=hand.all_ins.last(){
+        return format!("{}  强制下注后全下  {}",player(state,event.seat),money(event.amount));
+    }
+    format!("大盲前注  {}",money(hand.ante))
+}
+
+#[derive(Clone,Copy)]
+pub enum Target{
+    Key(Input),Enter(Mode),Action(usize),Menu(usize),Preset(usize),Slider(f32),
+}
+impl Target{
+    pub fn select(self,state:&mut Session){
+        match self{
+            Self::Key(key)=>state.key(key),
+            Self::Enter(mode)=>state.enter(mode,crate::duel::seed()),
+            Self::Action(index)=>{state.choice=index;state.key(Input::Ok);}
+            Self::Menu(index)=>{state.menu=index;state.key(Input::Ok);}
+            Self::Preset(index)=>state.amount=state.preset(index),
+            Self::Slider(portion)=>{
+                let game=state.game();let hand=&game.hand;
+                let minimum=state.preset(0);
+                let amount=minimum+((hand.max_bet(&game.chips)-minimum) as f32*portion).round() as i32;
+                state.amount=hand.raise_target(amount,&game.chips);
+            }
+        }
+    }
+}
+
+const CONFIRM_LEFT:i32=274;
+const CONFIRM_RIGHT:i32=663;
+const CONFIRM_WIDTH:i32=343;
+const CONFIRM_TOP:i32=566;
+const SLIDER_LEFT:i32=287;
+const SLIDER_WIDTH:i32=706;
+const SLIDER_TOP:i32=490;
+
+pub fn slider(across:i32)->Target{
+    Target::Slider(((across-SLIDER_LEFT) as f32/SLIDER_WIDTH as f32).clamp(0.,1.))
+}
+
+pub fn hit(state:&Session,across:i32,down:i32)->Option<Target>{
+    let inside=|left,top,width,height|(left..left+width).contains(&across)&&(top..top+height).contains(&down);
+    let button=|left,top,width|inside(left,top,width,72);
+    let key=|event|Some(Target::Key(event));
+    match state.page{
+        Page::Harbor=>{
+            if button(70,742,292){return Some(Target::Enter(Mode::Final));}
+            if button(378,742,292){return Some(Target::Enter(Mode::Duel));}
+            if button(686,742,292){return Some(Target::Enter(Mode::Tournament));}
+            if inside(65,828,140,55){return key(Input::Right);}
+            if inside(205,828,144,55){return key(Input::Ok);}
+            if inside(349,828,119,55){return key(Input::Book);}
+            if inside(468,828,112,55){return key(Input::Back);}
+        }
+        Page::Ending=>if button(70,742,386)||inside(65,828,140,55){return key(Input::Ok);},
+        Page::Table=>{
+            if state.mode!=Mode::Duel{
+                if inside(1056,0,224,61){return key(Input::Book);}
+                if state.beat!=Beat::Choice && state.beat!=Beat::Result && button(869,853,377){return key(Input::Ok);}
+            }else if inside(936,63,308,145){return key(Input::Book);}
+            if inside(1153,790,106,60){return key(Input::Back);}
+            match state.beat{
+                Beat::Choice=>{
+                    for index in state.action_slots(){
+                        if button(30+index as i32*411,856,397){return Some(Target::Action(index));}
+                    }
+                }
+                Beat::Result=>if button(869,853,377){return key(Input::Ok);},
+                _=>if inside(890,790,263,60){return key(Input::Ok);},
+            }
+        }
+        Page::Amount=>{
+            if inside(SLIDER_LEFT-12,SLIDER_TOP-24,SLIDER_WIDTH+24,48){
+                return Some(slider(across));
+            }
+            for index in 0..4{
+                if inside(287+index*180,543,166,51){return Some(Target::Preset(index as usize));}
+            }
+            if button(CONFIRM_LEFT,656,CONFIRM_WIDTH){return key(Input::Back);}
+            if button(CONFIRM_RIGHT,656,CONFIRM_WIDTH){return key(Input::Ok);}
+        }
+        Page::Confirm=>{
+            if button(CONFIRM_LEFT,CONFIRM_TOP,CONFIRM_WIDTH){return Some(Target::Menu(0));}
+            if button(CONFIRM_RIGHT,CONFIRM_TOP,CONFIRM_WIDTH){return Some(Target::Menu(1));}
+        }
+        Page::Pause=>{
+            for index in 0..4{
+                if button(320,353+index*88,640){return Some(Target::Menu(index as usize));}
+            }
+            if inside(465,700,350,50){return key(Input::Sound);}
+        }
+        Page::Notes if state.mode!=Mode::Duel && state.return_to!=Page::Harbor=>{
+            if inside(246,748,380,78){return key(Input::Right);}
+            if inside(654,748,380,78){return key(Input::Ok);}
+        }
+        Page::Notes=>if inside(462,675,356,75){return key(Input::Ok);},
+    }
+    None
+}
+
+struct Portrait{
+    stage:Pixmap,lowered:Pixmap,focus:Pixmap,area:IntRect,
+}
+impl Portrait{
+    fn new()->Self{
+        let stage=Pixmap::decode_png(include_bytes!("../assets/scene/vega.png")).unwrap();
+        let thinking=Pixmap::decode_png(include_bytes!("../assets/scene/consider.png")).unwrap();
+        let area=IntRect::from_xywh(544,0,376,320).unwrap();
+        let mut lowered=thinking.clone_rect(area).unwrap();
+        let mut focus=thinking.clone_rect(area).unwrap();
+        let paint=PixmapPaint{quality:FilterQuality::Bilinear,..Default::default()};
+        for _ in 0..3{
+            let mut small=Pixmap::new(focus.width()/2,focus.height()/2).unwrap();
+            small.draw_pixmap(0,0,focus.as_ref(),&paint,Transform::from_scale(0.5,0.5),None);
+            focus=small;
+        }
+        let mut soft=Pixmap::new(area.width(),area.height()).unwrap();
+        soft.draw_pixmap(0,0,focus.as_ref(),&paint,Transform::from_scale(8.,8.),None);
+        for layer in [&mut lowered,&mut soft]{
+            for (index,pixel) in layer.data_mut().chunks_exact_mut(4).enumerate(){
+                let column=(index%area.width() as usize) as f32;
+                let row=(index/area.width() as usize) as f32;
+                let weight=smooth((column.min(area.width() as f32-column))/54.)*smooth((area.height() as f32-row)/72.);
+                for channel in pixel{*channel=(*channel as f32*weight).round() as u8;}
+            }
+        }
+        Self{stage,lowered,focus:soft,area}
+    }
+    fn draw(&self,canvas:&mut Painter,camera:Camera,gaze:f32){
+        let matrix=Screen::scene(canvas,&self.stage,camera.zoom,camera.slide);
+        if gaze<=0.{return;}
+        for (layer,opacity) in [(&self.lowered,smooth((gaze-0.34)/0.32)),(&self.focus,smooth(1.-(gaze*2.-1.).abs()))]{
+            if opacity>0.{
+                canvas.buffer.draw_pixmap(self.area.x(),self.area.y(),layer.as_ref(),
+                    &PixmapPaint{opacity,quality:FilterQuality::Bilinear,..Default::default()},matrix,None);
+            }
+        }
+    }
+}
+pub struct Screen{
+    pub art:Painter,deck:Deck,room:Pixmap,vega:Portrait,arena:finals::Arena,
+}
+impl Screen{
+    pub fn new()->Self{
+        let mut art=Painter::new();
+        let deck=Deck::new(&mut art);
+        Self{art,deck,room:Pixmap::decode_png(include_bytes!("../assets/scene/harbor.png")).unwrap(),vega:Portrait::new(),arena:finals::Arena::new()}
+    }
+    pub fn multiplayer(&mut self,app:&crate::lan::App){
+        Self::scene(&mut self.art,&self.room,1.02,0.);
+        app.draw(&mut self.art,&self.deck);
+    }
+    pub fn draw(&mut self,state:&Session){
+        let room=matches!(state.page,Page::Harbor|Page::Ending) || state.page==Page::Notes&&state.return_to==Page::Harbor;
+        if room {self.harbor(state);}else if state.mode!=Mode::Duel{self.final_table(state);}else{self.table(state);}
+        match state.page{
+            Page::Amount=>self.wager(state),
+            Page::Confirm=>self.confirm(state),
+            Page::Pause=>self.pause(state),
+            Page::Notes if state.mode!=Mode::Duel=>self.standings(state),
+            Page::Notes=>self.notebook(state),
+            _=>{}
+        }
+        if state.message>0. || state.save_error{
+            self.art.plaque(435.,22.,410.,54.,GOLD,INK,255);
+            self.art.mid(640,58,if state.save_error{"保存失败 · 请检查可用空间"}else if state.career.muted{"音效已关闭"}else{"音效已开启"},22,CREAM);
+        }
+    }
+    fn scene(canvas:&mut Painter,photo:&Pixmap,scale:f32,shift:f32)->Transform{
+        let zoom=WIDTH as f32/photo.width() as f32*scale;
+        let matrix=Transform::from_row(zoom,0.,0.,zoom,640.*(1.-scale)+shift,480.*(1.-scale));
+        canvas.buffer.draw_pixmap(0,0,photo.as_ref(),&PixmapPaint{quality:FilterQuality::Bilinear,..Default::default()},matrix,None);
+        matrix
+    }
+    fn sparks(canvas:&mut Painter,time:f32,amount:usize){
+        for index in 0..amount{
+            let phase=index as f32*21.74;
+            let across=(phase*77.3+time*6.).rem_euclid(1290.)-5.;
+            let top=(phase*12.31-time*(4.+(index%7) as f32)).rem_euclid(730.);
+            let brightness=((phase+time*0.87).sin()+1.)*0.5;
+            canvas.oval(across,top,1.+brightness,1.+brightness,GOLD,(95.*brightness) as u8);
+        }
+    }
+    fn harbor(&mut self,state:&Session){
+        let canvas=&mut self.art;
+        Self::scene(canvas,&self.room,1.018+0.006*(state.time*0.35).sin(),3.*(state.time*0.33).sin());
+        canvas.fade(0,0,890,960,0x050914,232,0,true);
+        canvas.fade(0,717,1280,243,0x070912,0,200,false);
+        Self::sparks(canvas,state.time,31);
+        canvas.emblem(91.,83.,30.,GOLD);
+        canvas.letters(142,91,"S U M M I T    T A B L E",24,GOLD,true);
+        let ending=state.page==Page::Ending;
+        let finals=state.mode==Mode::Final;
+        let championship=state.career.tournament_last_won.is_some()
+            && matches!(state.mode,Mode::Duel|Mode::Tournament);
+        let tournament=tournament(state)||championship;
+        let record=&state.career.record;
+        let tournament_record=&state.career.tournament_record;
+        let won=if tournament{tournament_record.last_place==1}else if finals{record.last_place==1}else{state.career.hero_last_won==Some(true)};
+        let name=if ending{
+            if championship{if won{"冠军之夜".into()}else{"决赛落幕".into()}}
+            else if won{"冠军之夜".into()}else if tournament{format!("第 {} 名",tournament_record.last_place)}else if finals{format!("第 {} 名",record.last_place)}else{"再会，海港".into()}
+        }else{"巅峰牌桌".into()};
+        canvas.text(65,279,&name,101,LIGHT);
+        canvas.text(69,353,if ending{"海港邀请赛  /  终场"}else{"冠军之路"},45,CREAM);
+        canvas.rect(70.,393.,60.,3.,GOLD,250);canvas.rect(140.,394.,316.,1.,GOLD,122);
+        let current=state.career.active(state.mode);
+        let resume=state.career.has_active(state.mode);
+        let title=if championship{
+            if ending{"冠军单挑    /    最终结果"}else{"冠军单挑    /    赛后记录"}
+        }else if tournament{
+            if ending{"27 人海港赛    /    最终名次"}else if resume{"27 人海港赛    /    牌局未完"}else{"海港邀请赛    /    27 人锦标赛"}
+        }else if finals{if ending{"九人决赛桌    /    最终名次"}else if resume{"九人决赛桌    /    牌局未完"}else{"海港邀请赛    /    九人决赛桌"}}
+            else if ending{if won{"VEGA    /    赛后留言"}else{"VEGA    /    留给你的字条"}}else if resume{"海港邀请赛    /    牌局未完"}else{"序章    /    第十名"};
+        canvas.text(71,459,title,24,GOLD);
+        let lines=if championship && ending{
+            if won{["你把初赛带来的筹码推过线。","Vega 最后一张牌落下，灯光亮了起来。","今晚的冠军属于你。"]}
+            else{["Vega 把最后一摞筹码收回身前。","你在冠军单挑里停下脚步。","海港酒店会记住这场决赛。"]}
+        }else if championship{
+            ["你从二十七人的牌桌走到 Vega 面前。","初赛筹码仍在桌上，新的底牌已经发下。","“这次，我们打到最后。”"]
+        }else if finals{
+            if ending && won{["最后一摞筹码推到你面前。","540,000 枚，一枚不少。","你把那张写着第十名的旧票根收了起来。"]}
+            else if ending{["聚光灯从你的座位上移开。","你在邀请函背面记下了最后一手牌。","下一次，还能走得更远。"]}
+            else if resume{["你回到红宝石牌桌前。","上次离开时的筹码和底牌都还在。","拉开椅子，继续比赛。"]}
+            else{["三年前，你离决赛桌只差一个席位。","今晚，Vega 和另外七名牌手已经入座。","最后一把空椅子留给了你。"]}
+        }else if tournament && ending{
+            if won{["三张牌桌合成一张。","27 名选手只剩你还站在灯下。","这一次，邀请函上没有写第十名。"]}
+            else{["最后一张公共牌落下。","你在第 27 人海港赛里走到了这里。","下一次，从第一张桌子开始。"]}
+        }else if tournament{
+            if resume{["三张牌桌已经开局。","你所在的牌桌由你亲自决定。","另外两桌的筹码变化会在下一手汇总。"]}
+            else{["海港酒店今晚开三张牌桌。","二十七名牌手从同一摞筹码出发。","先赢下你面前的这一桌。"]}
+        }else if ending{
+            if won{["“三年前，你离决赛桌差一个座位。","今晚，最后那个座位是你的。”","你收好冠军筹码，窗外已经天亮。"]}
+            else{["“上次你消失了三年。","这次，明晚再来？”","她把那枚黑金筹码留在你手边。"]}
+        }else if resume{["桌上的筹码和底牌都还在。","Vega 合上手册，抬头看了你一眼。","“我们刚才说到哪儿了？”"]}
+        else if state.career.hero_last_won.is_some(){if won{["新邀请函送到了前台。","“卫冕冠军，敢再来一场吗？”","落款还是那两个字母，V.G."]}else{["第二天傍晚，电话准时响起。","“我还坐在老位置。”","你拿起那枚黑金筹码，走进电梯。"]}}
+        else{["三年前，Vega 让你止步第十名。","今晚，她寄来一张双人赛邀请函。","“这次，我们打到最后。”"]};
+        for (index,line) in lines.iter().enumerate(){canvas.text(70,520+index as i32*48,line,26,if index==2{LIGHT}else{CREAM});}
+        if ending && won{Self::sparks(canvas,state.time,76);}
+        if championship && ending{
+            let opponent=crate::poker::NAMES[state.career.tournament_record.last_opponent];
+            let event_count=state.career.tournament_record.last_events.len();
+            canvas.text(72,690,&format!("对手 {}    ·    {} 次赛事记录    ·    冠军赛 {} 胜 {} 负",
+                opponent,event_count,tournament_record.championship_wins,tournament_record.championship_losses),23,QUIET);
+        }else if tournament{
+            if let Some(tour)=state.career.tournament.as_ref(){
+                canvas.text(72,690,&format!("第 {} 手    ·    {} 人在赛    ·    {} 张桌",tour.number,tour.alive(),tour.tables.len()),23,QUIET);
+            }
+        }else if let Some(game)=current{
+            canvas.text(72,690,&format!("第 {} 手    ·    {}    ·    {}",game.number,money(game.chips[0]),depth(game.chips[0],game.hand.bb)),23,QUIET);
+        }else if finals{
+            let detail=if ending{format!("共 {} 手    ·    累计夺冠 {} 次",record.last_hands,record.places[0])}
+                else{format!("9 人    ·    60,000 起始筹码    ·    夺冠 {} 次",record.places[0])};
+            canvas.text(72,690,&detail,23,QUIET);
+        }else{
+            canvas.text(72,690,&format!("交锋记录    {} 胜    {} 负",state.career.wins,state.career.losses),23,QUIET);
+        }
+        if ending{
+            canvas.button(70,742,386,"返回酒店",true,true);
+            canvas.text(73,866,"Enter  返回",21,CREAM);
+        }else{
+            canvas.button(70,742,292,if state.career.finals.is_some(){"继续九人桌"}else{"九人决赛桌"},finals,true);
+            canvas.button(378,742,292,if state.career.has_active(Mode::Duel){"继续单挑"}else{"Vega 单挑"},state.mode==Mode::Duel,true);
+            canvas.button(686,742,292,if state.career.tournament.is_some(){"继续海港赛"}else{"27 人海港赛"},tournament,true);
+            canvas.text(73,866,"← →  切换",21,CREAM);canvas.text(218,866,"Enter  入座",21,CREAM);
+            canvas.text(365,866,if state.mode==Mode::Duel && !championship{"U  手册"}else{"U  战绩"},21,CREAM);canvas.text(484,866,"J  联机大厅",21,CREAM);
+        }
+        canvas.right(1212,899,if tournament{"海港邀请赛    /    27 人锦标赛"}else if finals{"海港邀请赛    /    九人决赛桌"}else{"海港邀请赛    /    冠军单挑"},22,GOLD);
+        canvas.right(1212,930,"ROAD TO GLORY    ·    2.1  /  SOLO",16,QUIET);
+    }
+    fn table(&mut self,state:&Session){
+        let game=state.game();let hand=&game.hand;
+        let canvas=&mut self.art;
+        let time=state.time;let age=state.age;
+        let think=state.beat==Beat::Think;
+        let push=match state.beat{
+            Beat::Reveal=>0.035*(PI*(age/1.02).min(1.)).sin(),
+            Beat::Board if state.visible==5=>0.023*(PI*(age/0.86).min(1.)).sin(),
+            Beat::Think=>0.010*(PI*(age/state.wait).min(1.)).sin(),
+            Beat::Action if hand.all_ins.last().is_some_and(|event|Some(event.seat)==hand.last.map(|last|last.0))=>0.03*(PI*(age/1.45).min(1.)).sin(),
+            _=>0.,
+        };
+        let camera=Camera{zoom:1.009+push+0.002*(time*0.8).sin(),slide:1.45*(time*0.67).sin()};
+        self.vega.draw(canvas,camera,state.gaze);
+        canvas.fade(0,0,440,302,0x030812,178,0,true);
+        canvas.fade(870,0,410,310,0x030812,0,138,true);
+        let flicker=(time*0.93).sin()*0.5+0.5;
+        canvas.polygon(&[(52.,0.),(112.,0.),(439.,353.),(214.,313.)],GOLD,(12.+flicker*10.) as u8);
+        canvas.polygon(&[(1206.,0.),(1233.,0.),(1044.,287.),(922.,314.)],0xc0dfff,(11.+(1.-flicker)*9.) as u8);
+        Self::sparks(canvas,time,13);
+        canvas.emblem(51.,54.,26.,GOLD);
+        canvas.text(95,67,"巅峰牌桌",36,LIGHT);
+        let opponent=if state.career.final_duel{
+            crate::poker::NAMES[state.career.championship_opponent]
+        }else{"Vega"};
+        canvas.text(31,118,&format!("{}   /   第 {:02} 手",
+            if state.career.final_duel{format!("冠军之路 · {} 单挑",opponent)}else{"冠军单挑".into()},game.number),23,CREAM);
+        canvas.text(31,154,&format!("盲注  {} / {}",money(small_blind(hand.bb)),money(hand.bb)),21,QUIET);
+        canvas.text(31,188,&format!("前注  {}    ·    {}",money(hand.ante),stage(state.visible)),18,QUIET);
+        let payout=matches!(state.beat,Beat::Result);
+        let display_stack=|seat:usize|if payout{game.chips[seat]}else{game.behind(seat)};
+        let vega_stack=display_stack(1);let hero_stack=display_stack(0);
+        canvas.plaque(936.,63.,308.,145.,if think{LIGHT}else{0xad854f},0x15141c,239);
+        canvas.letters(962,110,opponent.to_uppercase().as_str(),32,LIGHT,true);
+        canvas.right(1221,108,button_role(game,1),19,QUIET);
+        canvas.text(962,151,&money(vega_stack),30,CREAM);
+        canvas.right(1222,151,&depth(vega_stack,hand.bb),23,GOLD);
+        let rival_note=if think{"思考中".into()}else if payout{if hand.main_winners.len()>1{"平分底池".into()}else if hand.main_winners.contains(&1){"赢得底池".into()}else if !hand.live[1]{"已弃牌".into()}else{"摊牌".into()}}
+            else if vega_stack==0{"ALL IN".into()}
+            else{hand.announcements.iter().rev().find(|entry|entry.seat==1).map(|entry|entry.label(true)).unwrap_or_else(||"等待行动".into())};
+        canvas.text(962,189,&rival_note,21,if vega_stack==0{RED}else{MINT});
+        if think{
+            canvas.rect(959.,198.,260.*(1.-age/state.wait).max(0.),3.,GOLD,246);
+            canvas.right(1221,189,&format!("{:.1} s",(state.wait-age).max(0.)),19,GOLD);
+        }
+        bankroll(canvas,camera,1,vega_stack);
+        bankroll(canvas,camera,0,hero_stack);
+        if matches!(state.beat,Beat::Choice|Beat::Action|Beat::Think){
+            for seat in 0..2{
+                if hand.bets[seat]>0 && !(state.beat==Beat::Action && hand.last.is_some_and(|item|item.0==seat) && age<0.6){
+                    let (across,down)=if seat==0{(859.,696.)}else{(429.,427.)};
+                    stack(canvas,camera,across,down,22.,(hand.bets[seat]/1800+1).clamp(1,6) as usize,seat,0.,time*0.015);
+                }
+            }
+        }
+        if state.beat==Beat::Action{
+            if let Some((seat,_,amount))=hand.last{if amount>0{
+                let (from,to)=if seat==0{((213.,742.),(849.,659.))}else{((265.,412.),(427.,448.))};
+                Self::push(canvas,camera,from,to,age/0.58,amount);
+            }}
+        }
+        let settled=state.beat==Beat::Result||state.beat==Beat::Collect;
+        let five=if settled && hand.showdown{Some(best_five(hand,hand.main_winners[0]).0)}else{None};
+        for index in 0..2{
+            let delay=(index*2+usize::from(hand.button==1)) as f32*0.14;
+            let travel=if state.beat==Beat::Deal{smooth((age-delay)/0.49)}else{1.};
+            if travel==0.{continue;}
+            let turn=if state.beat==Beat::Reveal{smooth((age-index as f32*0.18)/0.55)}else if state.face_up(){1.}else{0.};
+            let card=hand.hole[1][index];
+            self.deck.card(canvas,camera,card,1410.+(581.+index as f32*117.-1410.)*travel,447.-travel*56.,106.,84.,
+                (1.-travel)*1.1+if index==0{-0.036}else{0.036},turn,(1.-travel)*27.,five.is_some_and(|best|best.contains(&card)));
+        }
+        let pool=if settled{game.settled_pot()}else{game.pot()};
+        canvas.oval(640.,467.,165.,26.,0x1d060e,108);
+        canvas.mid(640,478,&format!("{}   {}",if settled{"争夺底池"}else{"底池"},money(pool)),29,LIGHT);
+        canvas.line(&[(439.,467.),(481.,467.)],1.5,GOLD,200);canvas.line(&[(799.,467.),(841.,467.)],1.5,GOLD,200);
+        for index in 0..5{
+            let center=640.+(index as f32-2.)*154.;
+            if index<state.visible{
+                let progress=state.board_progress(index);
+                if progress==0.{continue;}
+                let card=hand.board[index];
+                self.deck.card(canvas,camera,card,center+(1430.-center)*(1.-progress),557.-(1.-progress)*45.,135.,107.,0.,progress,0.,five.is_some_and(|best|best.contains(&card)));
+            }else{
+                canvas.rect(center-64.,504.,128.,105.,0x2b0309,40);
+                canvas.line(&[(center-63.,525.),(center-63.,505.),(center-40.,505.)],1.7,0xd79a7e,148);
+                canvas.line(&[(center+40.,608.),(center+63.,608.),(center+63.,588.)],1.7,0xd79a7e,148);
+            }
+        }
+        for index in 0..2{
+            let delay=(index*2+usize::from(hand.button==0)) as f32*0.14;
+            let travel=if state.beat==Beat::Deal{smooth((age-delay)/0.62)}else{1.};
+            if travel==0.{continue;}
+            let offset=if index==0{-1.}else{1.};
+            let card=hand.hole[0][index];
+            self.deck.card(canvas,camera,card,1440.+(640.+offset*83.-1440.)*travel,460.+251.*travel,167.,156.,
+                offset*0.12+(1.-travel)*1.6,travel,(1.-travel)*38.,five.is_some_and(|best|best.contains(&card)));
+        }
+        if state.beat==Beat::Collect{
+            for &seat in &hand.main_winners{
+                Self::push(canvas,camera,(851.,501.),if seat==0{(179.,741.)}else{(291.,400.)},age/0.81,game.award(seat));
+            }
+        }
+        canvas.plaque(916.,640.,327.,137.,if game.hero_acts(){GOLD}else{0xa77e50},0x16131a,226);
+        canvas.text(941,684,"你",29,LIGHT);canvas.right(1219,681,button_role(game,0),20,QUIET);
+        canvas.text(941,724,&money(hero_stack),29,CREAM);
+        canvas.right(1219,724,&depth(hero_stack,hand.bb),23,GOLD);
+        let revealed=state.face_up_board();
+        let own=if !hand.live[0]{"已弃牌".into()}else if revealed>=3 && (hero_stack>0 || settled){
+            let mut known=hand.board[..revealed].to_vec();known.extend(hand.hole[0]);
+            category(rank(&known)).into()
+        }else if hero_stack==0{"ALL IN".into()}else{format!("本轮投入  {}",money(hand.bets[0]))};
+        canvas.text(941,759,&own,21,if hero_stack==0{RED}else{MINT});
+        if state.beat==Beat::Deal && age>=0.91 && !game.quote(&state.career.memory).is_empty(){
+            canvas.plaque(256.,514.,768.,72.,GOLD,0x211317,225);
+            canvas.mid(640,560,&format!("{}   “{}”",opponent,game.quote(&state.career.memory)),24,CREAM);
+        }
+        if state.beat==Beat::Action && hand.last.is_some_and(|last|hand.all_ins.iter().any(|entry|entry.seat==last.0)){
+            canvas.plaque(387.,267.,506.,69.,RED,0x511624,255);
+            canvas.mid(640,311,&format!("ALL IN    ·    {}",banner(state,game)),26,LIGHT);
+        }
+        canvas.fade(0,783,1280,72,0x06050a,0,235,false);
+        canvas.rect(0.,855.,1280.,105.,0x070609,255);
+        if state.beat==Beat::Result{
+            let gain=game.chips[0]-game.before[0];let won=gain>0;
+            let winner=hand.main_winners[0];
+            let title=if hand.main_winners.len()>1{"平分底池".to_owned()}else{format!("{}赢得底池",player(state,winner))};
+            let explanation=if hand.showdown{
+                let win=best_five(hand,winner).1;let rival=best_five(hand,1-winner).1;
+                if win>>20!=rival>>20{format!("{}  >  {}",category(win),category(rival))}
+                else{format!("{}    {}",category(win),settle_reason(win,rival,true))}
+            }else{format!("{}弃牌",player(state,1-winner))};
+            canvas.text(35,837,&title,27,GOLD);canvas.text(35,883,&explanation,23,CREAM);
+            canvas.text(35,925,&format!("本手净变化   {}{}",if won{"+"}else{""},money(gain)),22,if gain>=0{MINT}else{RED});
+            let refund=game.pot()-pool;
+            if refund>0{
+                let recipient=usize::from(hand.paid[1]>hand.paid[0]);
+                canvas.text(477,885,"未跟注部分已退还",21,QUIET);
+                canvas.text(477,925,&format!("{}    +{}",player(state,recipient),money(refund)),23,LIGHT);
+            }
+            canvas.right(1245,834,"J 暂停",20,QUIET);
+            canvas.button(869,853,377,if game.chips.contains(&0){"查看冠军归属"}else{"下一手"},true,true);
+        }else{
+            let choice=state.beat==Beat::Choice;let available=state.action_slots();
+            let caption=match state.beat{
+                Beat::Deal=>format!("第 {} 手   ·   开始发牌",game.number),
+                Beat::Board=>format!("{}  ·  发出公共牌",stage(state.visible)),
+                Beat::Think=>format!("{} 正在思考",opponent),
+                Beat::Reveal=>"双方亮牌".into(),Beat::Collect=>"分配底池".into(),
+                _=>banner(state,game),
+            };
+            canvas.text(34,834,&caption,23,CREAM);
+            if choice{
+                if let Some(odds)=pot_odds(game){canvas.right(1245,812,&odds,18,GOLD);}
+            }
+            canvas.right(1245,834,if choice{"← → 选择    Enter 确认    J 暂停"}else{"Enter 跳过动画    J 暂停"},20,QUIET);
+            Self::actions(canvas,state,choice,&available);
+        }
+    }
+    fn actions(canvas:&mut Painter,state:&Session,choice:bool,available:&[usize]){
+        let game=state.game();let hand=&game.hand;
+        let call=hand.due().min(game.chips[0]);
+        let middle=if !choice{"等待行动".into()}else if call==0{"过牌".into()}else if call==game.chips[0]{format!("全下跟注 {}",money(call))}else{format!("跟注 {}",money(call))};
+        let action_titles=["弃牌",&middle,if hand.price==0{"下注"}else{"加注"}];
+        for (index,title) in action_titles.iter().enumerate(){
+            canvas.button(30+index as i32*411,856,397,title,choice && state.choice==index,choice&&available.contains(&index));
+        }
+    }
+    fn push(canvas:&mut Painter,camera:Camera,from:(f32,f32),to:(f32,f32),progress:f32,amount:i32){
+        let pieces=if amount>=12000{4}else{2};
+        for index in 0..pieces{
+            let local=smooth(progress*1.35-index as f32*0.09);
+            let px=from.0+(to.0-from.0)*local+index as f32*14.;
+            let py=from.1+(to.1-from.1)*local+index as f32*7.;
+            stack(canvas,camera,px,py,25.,1+index%3,index%3,(local*PI).sin()*28.,local*3.+index as f32);
+        }
+    }
+    fn modal(&mut self,title:&str){
+        self.art.rect(0.,0.,1280.,960.,0x03050c,169);
+        self.art.plaque(203.,211.,874.,554.,GOLD,0x11141b,254);
+        self.art.mid(640,287,title,38,LIGHT);
+        self.art.rect(284.,324.,712.,1.,GOLD,147);
+    }
+    fn wager(&mut self,state:&Session){
+        let game=state.game();let hand=&game.hand;let maximum=hand.max_bet(&game.chips);
+        self.modal(if state.amount==maximum{"全下 / ALL IN"}else if hand.price==0{"下注金额"}else{"本轮加注至"});
+        let canvas=&mut self.art;
+        canvas.display(640,395,&money(state.amount),57,GOLD);
+        let additional=state.amount-hand.bets[0];
+        canvas.mid(640,445,&format!("再投 {}    ·    余 {}    ·    {}",money(additional),money(game.chips[0]-additional),depth(game.chips[0]-additional,hand.bb)),25,CREAM);
+        let minimum=state.preset(0);
+        let progress=if maximum==minimum{1.}else{(state.amount-minimum) as f32/(maximum-minimum) as f32};
+        let filled=SLIDER_WIDTH as f32*progress;
+        let left=SLIDER_LEFT as f32;let top=SLIDER_TOP as f32;
+        canvas.rect(left,top-3.,SLIDER_WIDTH as f32,6.,0x493b31,255);canvas.rect(left,top-3.,filled,6.,GOLD,255);
+        canvas.oval(left+filled,top,10.,10.,LIGHT,255);
+        canvas.text(SLIDER_LEFT,526,&money(minimum),21,QUIET);canvas.right(SLIDER_LEFT+SLIDER_WIDTH,526,&money(maximum),21,QUIET);
+        for (index,label) in ["最小","半池","满池","全下"].iter().enumerate(){
+            let active=state.preset(index)==state.amount && (index==3 || state.amount<maximum && (index==0||state.preset(index-1)!=state.amount));
+            let start=287+index as i32*180;
+            canvas.plaque(start as f32,543.,166.,51.,if active{GOLD}else{0x6C5743},if active{0x432f1c}else{0x1b1920},255);
+            canvas.mid(start+83,577,label,23,if active{LIGHT}else{CREAM});
+        }
+        canvas.mid(640,630,"← →  调整 100     ↑ ↓  一个大盲     Q / E  快捷档位",21,QUIET);
+        canvas.button(CONFIRM_LEFT,656,CONFIRM_WIDTH,"J  返回",false,true);
+        canvas.button(CONFIRM_RIGHT,656,CONFIRM_WIDTH,if state.amount==maximum{"Enter  下一步"}else{"Enter  确认"},true,true);
+    }
+    fn confirm(&mut self,state:&Session){
+        self.modal("确认全下？");let canvas=&mut self.art;
+        let game=state.game();
+        let call=matches!(state.request,Some(Move::Call));
+        let total=game.hand.bets[0]+game.chips[0];
+        let action=if call{"全下跟注"}else if game.hand.price==0{"全下下注"}else{"全下加注"};
+        canvas.mid(640,368,&format!("{}    ·    本轮共投入 {}",action,money(total)),25,CREAM);
+        canvas.mid(640,411,"本次再投入",21,QUIET);
+        canvas.display(640,476,&money(game.chips[0]),60,GOLD);
+        let detail=if state.mode!=Mode::Duel{
+            "投入后剩余 0 筹码，按实际投入参与底池分配。".into()
+        }else if call && game.hand.due()>game.chips[0]{
+            format!("超出部分 {} 退还 Vega，双方直接摊牌。",money(game.hand.due()-game.chips[0]))
+        }else{"投入后剩余 0 筹码，仍可参与摊牌。".into()};
+        canvas.mid(640,529,&detail,24,QUIET);
+        canvas.button(CONFIRM_LEFT,CONFIRM_TOP,CONFIRM_WIDTH,"返回",state.menu==0,true);
+        canvas.button(CONFIRM_RIGHT,CONFIRM_TOP,CONFIRM_WIDTH,"确认全下",state.menu==1,true);
+        canvas.mid(640,706,"← →  选择      Enter  确认      J  返回",22,QUIET);
+    }
+    fn pause(&mut self,state:&Session){
+        self.modal("中场休息");let canvas=&mut self.art;
+        for (index,title) in ["回到牌桌",if state.mode!=Mode::Duel{"排名与本手记录"}else{"交锋手册"},if state.quick{"动画速度    快速"}else{"动画速度    标准"},"保存并回酒店"].iter().enumerate(){
+            canvas.button(320,353+index as i32*88,640,title,state.menu==index,true);
+        }
+        canvas.mid(640,733,if state.career.muted{"I  开启音效"}else{"I  关闭音效"},20,QUIET);
+    }
+    fn notebook(&mut self,state:&Session){
+        self.modal("交锋手册    /    VEGA");let canvas=&mut self.art;let memory=&state.career.memory;
+        let notes=[("冠军单挑",format!("{} 胜  {} 负",state.career.wins,state.career.losses)),
+                   ("已完成手数",memory.total.hands.to_string()),("最大争夺底池",money(memory.best_pot)),
+                   ("翻前加注 / 行动机会",format!("{} / {}",memory.raised,memory.opportunities)),
+                   ("河牌主动下注后亮牌",format!("{} 次，其中失利 {} 次",memory.river_shown,memory.caught))];
+        for (index,(key,value)) in notes.iter().enumerate(){
+            canvas.text(278,382+index as i32*56,key,24,QUIET);canvas.right(1002,382+index as i32*56,value,24,CREAM);
+        }
+        canvas.mid(640,663,"Vega 会根据公开的交锋调整对你的打法。",22,GOLD);
+        canvas.mid(640,719,"Enter  返回",23,CREAM);
+    }
 }

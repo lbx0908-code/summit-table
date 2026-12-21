@@ -24,9 +24,13 @@ files = {
     "manifest.json": (json.dumps(manifest, ensure_ascii=False, indent=2) + "\n").encode(),
     "licenses/scoreboard-OFL.txt": Path("assets/OFL.txt").read_bytes(),
     "licenses/GAME.txt": Path("LICENSE").read_bytes(),
+    "licenses/ASSETS.md": Path("ASSETS.md").read_bytes(),
     "licenses/poker-chips-CC0.txt": Path("assets/chips/CREDITS.txt").read_bytes(),
 }
-tree = json.loads(subprocess.check_output(["cargo", "metadata", "--locked", "--format-version", "1", "--filter-platform", target]))
+metadata = ["cargo", "metadata", "--locked", "--format-version", "1", "--filter-platform", target]
+if target == "aarch64-unknown-linux-gnu":
+    metadata.extend(["--features", "gizlet-os"])
+tree = json.loads(subprocess.check_output(metadata))
 for dep in tree["packages"]:
     if dep["name"] == "summit-table":
         continue

@@ -47,6 +47,21 @@ pub const NAMES: [&str; FIELD] = [
     "Sol", "Vale", "June",
 ];
 
+#[derive(Clone, Copy, Serialize, Deserialize)]
+pub enum TournamentEventKind {
+    Elimination,
+    Merge,
+    Championship,
+}
+#[derive(Clone, Serialize, Deserialize)]
+pub struct TournamentEvent {
+    pub hand: usize,
+    pub kind: TournamentEventKind,
+    pub players: Vec<usize>,
+    pub from_tables: usize,
+    pub to_tables: usize,
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Dice(pub u64);
 impl Dice {
@@ -209,11 +224,21 @@ impl Hand {
         chips: &mut [i32],
         dice: &mut Dice,
     ) -> Self {
-        let size = ids.len();
-        let mut deck: Vec<u8> = (0..52).collect();
+        let mut deck = std::array::from_fn(|i| i as u8);
         for end in (1..52).rev() {
             deck.swap(end, dice.pick(end + 1));
         }
+        Self::start_with_deck(ids, button, bb, chips, deck)
+    }
+    // The blinds alone can trigger settlement, so inject the deck before posting them.
+    pub(crate) fn start_with_deck(
+        ids: Vec<usize>,
+        button: usize,
+        bb: i32,
+        chips: &mut [i32],
+        deck: [u8; 52],
+    ) -> Self {
+        let size = ids.len();
         let offset = size * 2;
         let mut hand = Self {
             chip_unit: CHIP,
@@ -260,6 +285,9 @@ impl Hand {
         let big = (small + 1) % size;
         hand.pay(small, small_blind(bb), chips, true);
         hand.pay(big, bb, chips, true);
+        if size == 2 {
+            hand.price = hand.bets[big];
+        }
         hand.ante = bb.min(chips[hand.ids[big]]);
         chips[hand.ids[big]] -= hand.ante;
         for (seat, kind, extra) in [
@@ -294,6 +322,85 @@ impl Hand {
         } else {
             [0, 3, 4, 5][self.street]
         }
+    }
+    pub fn remap_seats(&self, order: &[usize], ids: Vec<usize>) -> Self {
+        assert_eq!(order.len(), self.ids.len());
+        assert_eq!(ids.len(), self.ids.len());
+        let mut old_to_new = vec![0; order.len()];
+        for (new_seat, &old_seat) in order.iter().enumerate() {
+            old_to_new[old_seat] = new_seat;
+        }
+        let new_ids=ids.clone();
+        let global_to_new = |id: usize| {
+            self.ids
+                .iter()
+                .position(|&seat_id| seat_id == id)
+                .map(|old_seat| new_ids[old_to_new[old_seat]])
+        };
+        let mut remapped = self.clone();
+        remapped.ids = ids;
+        remapped.hole = order.iter().map(|&seat| self.hole[seat]).collect();
+        remapped.live = order.iter().map(|&seat| self.live[seat]).collect();
+        remapped.paid = order.iter().map(|&seat| self.paid[seat]).collect();
+        remapped.bets = order.iter().map(|&seat| self.bets[seat]).collect();
+        remapped.faced = order.iter().map(|&seat| self.faced[seat]).collect();
+        remapped.pending = order.iter().map(|&seat| self.pending[seat]).collect();
+        remapped.won = order.iter().map(|&seat| self.won[seat]).collect();
+        remapped.button = old_to_new[self.button];
+        remapped.actor = old_to_new[self.actor];
+        remapped.all_ins = self
+            .all_ins
+            .iter()
+            .map(|event| {
+                let mut event = *event;
+                event.seat = old_to_new[event.seat];
+                event
+            })
+            .collect();
+        remapped.announcements = self
+            .announcements
+            .iter()
+            .map(|announcement| {
+                let mut announcement = announcement.clone();
+                announcement.seat = old_to_new[announcement.seat];
+                announcement
+            })
+            .collect();
+        remapped.decisions = self.decisions.as_ref().map(|decisions| {
+            decisions
+                .iter()
+                .map(|decision| {
+                    let mut decision = decision.clone();
+                    if let Some(id) = global_to_new(decision.id) {
+                        decision.id = id;
+                    }
+                    decision
+                })
+                .collect()
+        });
+        remapped.pots = self
+            .pots
+            .iter()
+            .map(|pot| Pot {
+                eligible: pot.eligible.iter().map(|&seat| old_to_new[seat]).collect(),
+                shares: pot
+                    .shares
+                    .iter()
+                    .map(|&(seat, amount)| (old_to_new[seat], amount))
+                    .collect(),
+                refund: pot.refund,
+            })
+            .collect();
+        remapped.main_winners = self
+            .main_winners
+            .iter()
+            .map(|&seat| old_to_new[seat])
+            .collect();
+        remapped.debtor = self.debtor.and_then(global_to_new);
+        remapped.last = self.last.and_then(|(id, action, amount)| {
+            global_to_new(id).map(|id| (id, action, amount))
+        });
+        remapped
     }
     pub fn due(&self) -> i32 {
         (self.price - self.bets[self.actor]).max(0)
@@ -401,6 +508,9 @@ impl Hand {
             let size = self.ids.len();
             let actionable = |seat: usize| self.live[seat] && chips[self.ids[seat]] > 0;
             let actors = (0..size).filter(|&seat| actionable(seat)).count();
+            if actors == 1 && self.street == 0 {
+                self.price = self.bets.iter().copied().max().unwrap();
+            }
             if let Some(seat) = (1..=size).map(|step| (after + step) % size).find(|&seat| {
                 actionable(seat)
                     && self.pending[seat]
@@ -430,7 +540,11 @@ impl Hand {
         let scores: Vec<_> = self
             .hole
             .iter()
-            .map(|hole| {
+            .enumerate()
+            .map(|(seat, hole)| {
+                if !self.showdown || !self.live[seat] {
+                    return 0;
+                }
                 let mut cards = self.board.to_vec();
                 cards.extend(hole);
                 rank(&cards)
@@ -555,6 +669,14 @@ pub struct Tour {
     pub dice: Dice,
     pub finish: Option<usize>,
     pub before: Vec<i32>,
+    #[serde(default)]
+    pub places: [usize; FIELD],
+    #[serde(default)]
+    pub last_eliminated: Vec<usize>,
+    #[serde(default)]
+    pub last_merge: bool,
+    #[serde(default)]
+    pub events: Vec<TournamentEvent>,
 }
 impl Tour {
     pub fn new(squid: bool, seed: u64) -> Self {
@@ -570,9 +692,57 @@ impl Tour {
             dice: Dice(seed),
             finish: None,
             before: vec![],
+            places: [0; FIELD],
+            last_eliminated: vec![],
+            last_merge: false,
+            events: vec![],
         };
         tour.next();
         tour
+    }
+    pub fn alive(&self) -> usize {
+        self.chips.iter().filter(|&&stack| stack > 0).count()
+    }
+    pub fn heads_up_ready(&self) -> bool {
+        self.alive() == 2 && self.chips[0] > 0
+    }
+    pub fn heads_up_opponent(&self) -> Option<usize> {
+        self.heads_up_ready()
+            .then(|| self.chips.iter().enumerate().position(|(id,&stack)| id != 0 && stack > 0))
+            .flatten()
+    }
+    fn record_eliminations(&mut self, starting: &[i32]) -> Vec<usize> {
+        let remaining = self.alive();
+        let mut eliminated = vec![];
+        for id in 0..FIELD {
+            if starting.get(id).copied().unwrap_or(0) > 0
+                && self.chips[id] == 0
+                && self.places[id] == 0
+            {
+                let higher = (0..FIELD)
+                    .filter(|&other| self.chips[other] == 0 && starting[other] > starting[id])
+                    .count();
+                self.places[id] = remaining + 1 + higher;
+                eliminated.push(id);
+            }
+        }
+        if remaining == 1 {
+            if let Some(id) = self.chips.iter().position(|&stack| stack > 0) {
+                self.places[id] = 1;
+            }
+        }
+        eliminated
+    }
+    pub fn rank_order(&self) -> Vec<usize> {
+        let mut order: Vec<_> = (0..FIELD).collect();
+        order.sort_by_key(|&id| (std::cmp::Reverse(self.chips[id]), id));
+        order
+    }
+    pub fn hero_table(&self) -> &Table {
+        self.tables
+            .iter()
+            .find(|table| table.ids.contains(&0))
+            .expect("hero table must exist")
     }
     pub fn level(&self) -> usize {
         ((self.number - 1) / 4).min(BLINDS.len() - 1)
@@ -635,10 +805,13 @@ impl Tour {
         if self.finish.is_some() || self.hand.as_ref().is_some_and(|hand| !hand.done) {
             return;
         }
+        let starting = self.chips.clone();
+        let old_tables = self.tables.len();
         if self.hand.as_ref().is_some_and(|hand| hand.chip_unit == 1) {
             convert_stacks(&mut self.chips);
         }
         self.balance();
+        self.last_merge = self.tables.len() < old_tables;
         self.before = self.chips.clone();
         self.number += 1;
         let bb = BLINDS[self.level()];
@@ -668,6 +841,25 @@ impl Tour {
                 }
                 Self::button_after(table, &hand, &self.chips);
             }
+        }
+        self.last_eliminated = self.record_eliminations(&starting);
+        if !self.last_eliminated.is_empty() {
+            self.events.push(TournamentEvent {
+                hand: self.number,
+                kind: TournamentEventKind::Elimination,
+                players: self.last_eliminated.clone(),
+                from_tables: self.tables.len(),
+                to_tables: self.tables.len(),
+            });
+        }
+        if self.last_merge {
+            self.events.push(TournamentEvent {
+                hand: self.number,
+                kind: TournamentEventKind::Merge,
+                players: vec![],
+                from_tables: old_tables,
+                to_tables: self.tables.len(),
+            });
         }
         if self.hand.as_ref().unwrap().done {
             self.complete();
@@ -701,6 +893,16 @@ impl Tour {
             self.stats.add(&result);
         }
         let alive = self.chips.iter().filter(|&&stack| stack > 0).count();
+        self.last_eliminated = self.record_eliminations(&self.before.clone());
+        if !self.last_eliminated.is_empty() {
+            self.events.push(TournamentEvent {
+                hand: self.number,
+                kind: TournamentEventKind::Elimination,
+                players: self.last_eliminated.clone(),
+                from_tables: self.tables.len(),
+                to_tables: self.tables.len(),
+            });
+        }
         if self.chips[0] == 0 {
             self.finish = Some(
                 1 + alive

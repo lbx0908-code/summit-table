@@ -306,6 +306,14 @@ fn equity(hand: &Hand, cost: i32, trials: usize, dice: &mut Dice) -> (f64, i32) 
     (earned / (trials as f64 * pot.max(1) as f64), pot)
 }
 
+pub fn style(id: usize) -> &'static str {
+    match id % 3 {
+        0 => "稳健",
+        1 => "均衡",
+        _ => "激进",
+    }
+}
+
 pub fn decide(hand: &Hand, chips: &[i32], dice: &mut Dice) -> Move {
     let seat = hand.actor;
     let stack = chips[hand.ids[seat]];

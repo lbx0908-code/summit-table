@@ -1,5 +1,5 @@
 use super::*;
-use crate::broadcast::{best_five, COUNTRIES};
+use crate::classic::broadcast::{best_five, COUNTRIES};
 use tiny_skia::{FilterQuality, PixmapPaint};
 const CORAL: u32 = 0xeb8a74;
 const BLUE: u32 = 0x7ad6cd;
@@ -258,7 +258,7 @@ impl Canvas {
         };
         match shot {
             Shot::AllIn(event) => {
-                use crate::poker::AllInKind::*;
+                use crate::classic::poker::AllInKind::*;
                 let id = hand.ids[event.seat];
                 self.rect(18., 66., 604., 353., 0x643a32);
                 self.rect(21., 69., 598., 347., 0x281d22);
@@ -435,7 +435,7 @@ impl Canvas {
                     let why = if win >> 20 != lost >> 20 {
                         format!("{} > {}", category(win), category(lost))
                     } else {
-                        crate::broadcast::settle_reason(win, lost, view.zh)
+                        crate::classic::broadcast::settle_reason(win, lost, view.zh)
                     };
                     self.label(
                         35,
@@ -552,7 +552,7 @@ impl Canvas {
                     let mut cards = hand.board[..visible].to_vec();
                     cards.extend(hand.hole[seat]);
                     if age > 0.85 || matches!(shot, Shot::Runout(_)) {
-                        self.label(x + 112, 328, category(crate::poker::rank(&cards)), 18, BLUE);
+                        self.label(x + 112, 328, category(crate::classic::poker::rank(&cards)), 18, BLUE);
                     }
                 }
                 self.center(
@@ -648,7 +648,7 @@ impl Canvas {
                         self.center(
                             320,
                             420,
-                            &crate::broadcast::settle_reason(score, strength, view.zh),
+                            &crate::classic::broadcast::settle_reason(score, strength, view.zh),
                             16,
                             BLUE,
                         );

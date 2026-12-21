@@ -1,4 +1,4 @@
-use crate::poker::Tour;
+use crate::classic::poker::Tour;
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
@@ -19,7 +19,7 @@ pub fn prize(place: usize) -> u64 {
 #[derive(Default, Serialize, Deserialize)]
 pub struct Profile {
     #[serde(default)]
-    pub history: Vec<crate::stats::Entry>,
+    pub history: Vec<crate::classic::stats::Entry>,
     #[serde(default)]
     pub rules_version: u8,
     #[serde(default)]
@@ -95,7 +95,7 @@ impl Profile {
         self.last_place = Some(place);
         let tour = self.tour.as_ref().unwrap();
         if tour.stats.hands > 0 {
-            self.history.push(crate::stats::Entry {
+            self.history.push(crate::classic::stats::Entry {
                 totals: tour.stats.clone(),
                 place,
                 finished: instant,

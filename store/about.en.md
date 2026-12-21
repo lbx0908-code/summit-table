@@ -1,21 +1,29 @@
 # Summit Table
 
-The walnut opening tables give way to sapphire and platinum at 18 players, ruby and gold at nine, and a black-and-gold crown table for heads-up. Each seat shows the stack behind in current big blinds. A stack of 10,000 at an 800 big blind reads 12.5 BB.
+Invite 1–8 friends to a single-table no-limit hold’em tournament. The host plays too, for a total of 2–9 players. Empty seats stay empty. Play down to heads-up and win all the virtual chips to take the title.
 
-Each seat displays its last action and chip amount. The text below the table identifies the most recent player and action. Press X to toggle table sounds. Opponents reassess their holdings on every street using position, betting history, estimated opponent ranges and the price of a call.
+**Version 2.1.0 introduces multiplayer as a preview.** The new interface is in Simplified Chinese. Testing so far covers multiple clients on one Mac. Play across devices, connections over a Gizlet virtual LAN and play on handheld hardware remain unverified.
 
-Follow each seat's position as the button moves. At showdown every live hand appears on the table with the board, highlighted winner and your chip result. Calls, raises, pushes and payouts use recordings of clay and ceramic poker chips. Press A to continue and X to toggle sound.
+## Start a table
 
-Sit down with 60,000 chips in a 27-player freezeout. Three tables play one hand each per round. Tables rebalance as players bust, nine seats take the final table and two play heads-up for the title.
+1. Use the same game version and join the same trusted LAN. For a Gizlet virtual LAN, first connect everyone to the same virtual network in system settings. The game does not set up the network for you.
+2. The host selects **创建牌桌** (Create table), uses left or right to choose an IPv4 address everyone can reach and selects **在此网络建房** (Host on this network). Share the **host’s IPv4 address and six-digit room code** privately with the other players.
+3. Guests select **加入牌桌** (Join table) and enter the address, then the code. Use the D-pad and A to enter digits, L1 to delete, R1 to fill in the virtual LAN prefix and Y to continue. Once everyone is seated, the host selects **开始比赛** (Start tournament). Seats lock at the start.
 
-Blinds rise every four hands. Chips have a denomination of 100. Adjust a raise by 100 with left/right or by one big blind with up/down. Odd chips in a split pot go clockwise from the button. A hand resumed from an older save settles before the stacks are converted.
+## Your turn
 
-Live seats are mint green, the current actor is gold and folded seats turn charcoal. All-in players stay lit through the runout. Opponents can steal in late position and semi-bluff with draws.
+Each player starts with 60,000 chips. Blinds start at 600/1,200 with a 1,200 big-blind ante and rise every four hands. When raising, use left or right to adjust by 100, up or down by one big blind, or L1 and R1 to switch presets. Going all-in voluntarily takes a second confirmation.
 
-In squid mode a sole main-pot winner earns a token, up to one per player. A split main pot awards no token. The last unmarked player pays each holder one big blind at the token round's starting rate. A short stack divides its remaining chips among the holders, with odd chips in token order. A payout or change of table membership resets the tokens.
+You have **45 seconds** to act. At timeout you check if possible and fold otherwise. Press Y to review the action and see how the main and side pots were split. The clock keeps running in the log and confirmation dialogs. The host deals the next hand, even after busting out.
 
-First, second and third place earn 30, 20 and 10 minutes of credit respectively and can immediately enter again. Other finishes trigger a 10-minute cooldown, paid from available credit first. The cooldown continues offline.
+## Connections and privacy
 
-Calls and raises that commit your stack require a separate confirmation. Forced all-ins identify the blind and ante. Press Y (U on the keyboard) for your six playing statistics, cumulative results and tournament history. Compare top-three finishes with other finishes, or compare hands you won and lost chips on. Press A for definitions.
+The game sends unencrypted data over **TCP 39267**. The room code controls entry and provides no encryption. The host’s game handles all hole cards. Play only with people you trust and never forward the port to the public internet.
 
-Original chip and table artwork. Typography derived from Noto Sans SC. Chips and time credits live in the local game.
+After a brief connection loss, leave the game open while the client tries to reconnect. The clock keeps running. **The room ends if the host disconnects or quits.** Multiplayer tournaments do not write to solo saves.
+
+## Solo play and classic saves
+
+Choose **单机模式** (Solo) for a nine-player final table, a heads-up match against Vega or the 27-player Harbor tournament featured on the cover. Select **经典续档** (Resume classic) to continue a classic 0.7 tournament with your existing stats and time credits. The two versions keep separate solo saves. After quitting Classic, relaunch the game to return to the multiplayer menu.
+
+Chip sounds use fartheststar’s Poker Chips recordings (CC0). The font is based on Noto Sans SC (SIL OFL 1.1). Solo scenes and fictional characters use artwork generated for the game.
