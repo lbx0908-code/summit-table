@@ -5,6 +5,8 @@ from pathlib import Path
 import subprocess
 import sys
 import tomllib
+import tempfile
+import shutil
 import zipfile
 
 target = sys.argv[1]
@@ -18,8 +20,20 @@ out = Path("dist")
 out.mkdir(exist_ok=True)
 entry = package["entry"]
 binary = Path(os.environ.get("CARGO_TARGET_DIR", "target")) / target / "release" / Path(entry).name
+def release_bytes():
+    # Keep the original build intact. The local SDK can leave source paths in symbols.
+    if target.endswith("apple-darwin") and sys.platform == "darwin":
+        with tempfile.TemporaryDirectory(dir=out) as tmp:
+            clean = Path(tmp) / "summit-table"
+            shutil.copy2(binary, clean)
+            subprocess.run(["strip", "-S", "-x", clean], check=True)
+            subprocess.run(["codesign", "--force", "--sign", "-", clean], check=True)
+            subprocess.run(["codesign", "--verify", "--strict", clean], check=True)
+            return clean.read_bytes()
+    return binary.read_bytes()
+
 files = {
-    entry: binary.read_bytes(),
+    entry: release_bytes(),
     "icon.png": Path(spec["icon"]).read_bytes(),
     "manifest.json": (json.dumps(manifest, ensure_ascii=False, indent=2) + "\n").encode(),
     "licenses/scoreboard-OFL.txt": Path("assets/OFL.txt").read_bytes(),

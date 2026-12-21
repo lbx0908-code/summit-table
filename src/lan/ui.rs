@@ -1,16 +1,9 @@
 use super::*;
 use crate::art::*;
-use crate::objects::{stack, Camera, Deck};
-use crate::poker::{rank, small_blind};
-const NAVY: u32 = 0x101924;
+const PANEL: u32 = 0x16141d;
 const BRASS: u32 = 0xa88352;
-const BLACK: u32 = 0x070f18;
+const BLACK: u32 = 0x080910;
 const PALE: u32 = 0xc2cec9;
-const CAM: Camera = Camera {
-    zoom: 1.,
-    slide: 0.,
-};
-
 fn fit(c: &Painter, s: &str, max: i32, size: u16) -> u16 {
     let w = c.measure(s, size, false);
     if w <= max {
@@ -31,21 +24,21 @@ fn title(c: &mut Painter, x: i32, y: i32, text: &str) {
 }
 fn panel(c: &mut Painter, head: &str, sub: &str) {
     c.rect(0., 0., 1280., 960., BLACK, 130);
-    c.plaque(108., 86., 1064., 788., BRASS, NAVY, 255);
+    c.plaque(108., 86., 1064., 788., BRASS, PANEL, 255);
     title(c, 168, 168, head);
     c.right(1112, 168, sub, 23, PALE);
     rule(c, 168., 206., 944.);
 }
 impl App {
-    pub fn draw(&self, c: &mut Painter, d: &Deck) {
+    pub fn draw(&self, c: &mut Painter) {
         match self.page {
-            Page::Home => self.home(c, d),
+            Page::Home | Page::Network => self.hotel(c),
             Page::Create => self.create(c),
             Page::Address | Page::Code => self.pad(c),
             Page::Room => {
                 if let Some(s) = &self.snap {
                     if let Some(t) = &s.table {
-                        self.play(c, d, s, t);
+                        self.footer(c, s, t);
                     } else {
                         self.lobby(c, s);
                     }
@@ -69,8 +62,13 @@ impl App {
             } else {
                 &self.notice
             };
-            c.plaque(139., 10., 1002., 68., RED, 0x471f2b, 255);
-            c.mid(640, 55, text, fit(c, text, 953, 26), CREAM);
+            let (x, width) = if self.table().is_some() {
+                (112, 792)
+            } else {
+                (139, 1002)
+            };
+            c.plaque(x as f32, 10., width as f32, 68., RED, 0x471f2b, 255);
+            c.mid(x + width / 2, 55, text, fit(c, text, width - 44, 26), CREAM);
         }
     }
     fn button(&self, c: &mut Painter, control: &Control) {
@@ -85,17 +83,25 @@ impl App {
         } = control;
         let (x, y, w, h) = (*x, *y, *w, *h);
         let highlight = self.focus == *id && *enabled;
-        let negative = matches!(id, Btn::Quit | Btn::Fold | Btn::Confirm);
+        if matches!(id, Btn::Solo | Btn::Online | Btn::Host | Btn::Join) {
+            Self::hotel_choice(c, control, highlight);
+            return;
+        }
+        if matches!(id, Btn::Fold | Btn::Call | Btn::Raise) {
+            c.button(x, y, w, label, highlight, *enabled);
+            return;
+        }
+        let negative = matches!(id, Btn::Quit | Btn::Confirm);
         let (line, bg, fg) = if !enabled {
             (0x334047, 0x162029, 0x7e8a90)
         } else if highlight && negative {
             (0xffba95, 0x9d3941, CREAM)
         } else if highlight {
-            (LIGHT, 0xd99c4e, 0x241c17)
+            (LIGHT, 0xe8a449, 0x281304)
         } else if negative {
             (0xa76656, 0x36212b, 0xffbda4)
         } else {
-            (0x716851, 0x192531, CREAM)
+            (0x9c7750, 0x1b1920, CREAM)
         };
         c.plaque(x as f32, y as f32, w as f32, h as f32, line, bg, 255);
         if highlight {
@@ -130,41 +136,92 @@ impl App {
             fg,
         );
     }
-    fn home(&self, c: &mut Painter, d: &Deck) {
-        c.fade(0, 0, 1030, 960, BLACK, 246, 10, true);
-        c.fade(0, 554, 1280, 406, BLACK, 0, 225, false);
-        title(c, 82, 99, "S U M M I T    T A B L E     /     2.1");
-        c.text(76, 276, "巅峰牌桌", 101, LIGHT);
-        c.text(84, 353, "局域网对战", 46, CREAM);
-        c.rect(85., 391., 65., 4., GOLD, 255);
-        rule(c, 161., 392., 350.);
-        for (i, card) in [51, 24, 36].into_iter().enumerate() {
-            let shift = i as f32 - 1.;
-            let sway = (self.now * 0.9 + shift).sin() * 3.;
-            d.card(
-                c,
-                CAM,
-                card,
-                900. + shift * 111.,
-                545. + shift.abs() * 27. + sway,
-                176.,
-                226.,
-                shift * 0.24,
-                1.,
-                0.,
-                false,
-            );
-        }
-        c.mid(909, 782, "2 至 9 人   /   真人单桌锦标赛", 29, LIGHT);
-        c.mid(909, 831, "同一局域网或 Gizlet 虚拟局域网", 24, CREAM);
+    fn hotel(&self, c: &mut Painter) {
+        let network = self.at_network_menu();
+        c.emblem(91., 83., 30., GOLD);
+        c.letters(142, 91, "S U M M I T    T A B L E", 24, GOLD, true);
         c.text(
-            84,
-            921,
-            "方向键选择    ·    确认入座    ·    Q / E 切换昵称",
-            21,
+            65,
+            279,
+            if network {
+                "真人联网"
+            } else {
+                "巅峰牌桌"
+            },
+            101,
+            LIGHT,
+        );
+        if network {
+            c.text(70, 352, "2 至 9 人    ·    私人牌桌", 34, CREAM);
+        } else {
+            c.text(69, 353, "海港邀请赛", 45, CREAM);
+        }
+        c.rect(70., 393., 60., 3., GOLD, 250);
+        c.rect(140., 394., 316., 1., GOLD, 122);
+        c.text(
+            72,
+            865,
+            if network {
+                "↑ ↓  选择    Enter  确认    Q / E  切换昵称"
+            } else {
+                "↑ ↓  选择    Enter  确认"
+            },
+            22,
+            CREAM,
+        );
+        c.right(
+            1212,
+            899,
+            if network {
+                "同一局域网或 Gizlet 虚拟局域网"
+            } else {
+                "仅使用虚拟筹码"
+            },
+            22,
+            GOLD,
+        );
+        c.right(
+            1212,
+            930,
+            concat!("SUMMIT TABLE    ·    ", env!("CARGO_PKG_VERSION")),
+            16,
             QUIET,
         );
-        c.right(1200, 921, "仅使用虚拟筹码", 21, QUIET);
+    }
+    fn hotel_choice(c: &mut Painter, button: &Control, focused: bool) {
+        let (x, y, w, h) = (button.x, button.y, button.w, button.h);
+        let (edge, fill, fg, detail) = if focused {
+            (LIGHT, 0xe8a449, 0x281304, 0x63330d)
+        } else {
+            (BRASS, 0x1b1920, CREAM, GOLD)
+        };
+        c.plaque(x as f32, y as f32, w as f32, h as f32, edge, fill, 235);
+        if focused {
+            c.fade(x + 7, y + 4, w - 14, h - 14, 0xffe6a2, 224, 0, false);
+            c.rect(
+                (x + 12) as f32,
+                (y + h - 4) as f32,
+                (w - 24) as f32,
+                2.,
+                LIGHT,
+                196,
+            );
+        }
+        let cy = (y + h / 2) as f32;
+        let cx = (x + 42) as f32;
+        c.polygon(
+            &[(cx, cy - 9.), (cx + 7., cy), (cx, cy + 9.), (cx - 7., cy)],
+            detail,
+            255,
+        );
+        c.text(x + 79, y + h / 2 + 12, &button.label, 35, fg);
+        let end = (x + w - 40) as f32;
+        c.line(
+            &[(end - 6., cy - 10.), (end + 4., cy), (end - 6., cy + 10.)],
+            3.,
+            detail,
+            255,
+        );
     }
     fn create(&self, c: &mut Painter) {
         let ip = self.addresses[self.index];
@@ -348,319 +405,23 @@ impl App {
             PALE,
         );
     }
-    fn play(&self, c: &mut Painter, d: &Deck, s: &Snapshot, t: &View) {
-        c.rect(0., 0., 1280., 960., BLACK, 161);
-        // A brass rail around a felt table. Rotate the ring so my seat stays at the bottom.
-        for (w, h, tint) in [
-            (622., 347., 0x060a10),
-            (613., 342., 0x926439),
-            (611., 340., 0x3a211c),
-            (590., 324., 0xd3a467),
-            (585., 319., 0x041e20),
-            (577., 312., 0x10403d),
-            (517., 272., 0x15574e),
-            (515., 270., 0x104741),
-        ] {
-            c.oval(640., 459., w, h, tint, 255);
-        }
-        c.rect(0., 0., 1280., 89., BLACK, 247);
-        rule(c, 0., 88., 1280.);
-        title(
-            c,
-            32,
-            53,
-            &format!(
-                "第 {:02} 手    /    {} 人在桌",
-                t.number,
-                t.players.iter().filter(|p| p.in_hand).count()
-            ),
-        );
-        let blinds = format!(
-            "盲注 {} / {}    前注 {}",
-            money(small_blind(t.bb)),
-            money(t.bb),
-            money(t.ante)
-        );
-        c.mid(648, 54, &blinds, fit(c, &blinds, 492, 24), CREAM);
-        const PLACES: [(i32, i32); 8] = [
-            (143, 552),
-            (143, 307),
-            (290, 165),
-            (523, 154),
-            (757, 154),
-            (990, 165),
-            (1137, 307),
-            (1137, 552),
-        ];
-        let slots: &[usize] = match t.players.len() {
-            2 => &[3],
-            3 => &[2, 5],
-            4 => &[1, 3, 6],
-            5 => &[1, 2, 5, 6],
-            6 => &[0, 1, 3, 6, 7],
-            7 => &[0, 1, 2, 5, 6, 7],
-            8 => &[0, 1, 2, 3, 5, 6, 7],
-            _ => &[0, 1, 2, 3, 4, 5, 6, 7],
-        };
-        for (offset, &slot) in slots.iter().enumerate() {
-            let id = (s.you + 1 + offset) % t.players.len();
-            let p = &t.players[id];
-            let (mut x, y) = PLACES[slot];
-            if slot == 3 && !slots.contains(&4) {
-                x = 640;
-            }
-            let active = t.actor == Some(id);
-            let win = p.award > 0;
-            let edge = if active {
-                LIGHT
-            } else if win {
-                MINT
-            } else if p.live {
-                BRASS
-            } else {
-                0x43525a
-            };
-            let bg = if active {
-                0x593819
-            } else if win {
-                0x0c3d35
-            } else {
-                NAVY
-            };
-            c.plaque((x - 108) as f32, (y - 51) as f32, 216., 106., edge, bg, 255);
-            let name = s.name(id);
-            let fg = if p.live || win { LIGHT } else { 0x9daaaa };
-            c.text(x - 94, y - 18, &name, 24, fg);
-            let mark = if !s.online[id] {
-                "离线"
-            } else if id == t.button {
-                "庄"
-            } else if id == 0 {
-                "房主"
-            } else {
-                ""
-            };
-            c.right(
-                x + 94,
-                y - 18,
-                mark,
-                20,
-                if !s.online[id] { RED } else { GOLD },
-            );
-            c.text(
-                x - 94,
-                y + 13,
-                &money(p.chips),
-                24,
-                if p.live { CREAM } else { QUIET },
-            );
-            let note = if active {
-                format!("行动中  {} 秒", s.seconds)
-            } else if win {
-                format!("{} +{}", p.note, money(p.award))
-            } else if p.note.is_empty() && p.bet > 0 {
-                format!("投入 {}", money(p.bet))
-            } else {
-                p.note.clone()
-            };
-            c.text(
-                x - 94,
-                y + 43,
-                &note,
-                fit(c, &note, 189, 21),
-                if win {
-                    MINT
-                } else if active {
-                    LIGHT
-                } else {
-                    PALE
-                },
-            );
-            if active {
-                c.rect(
-                    (x - 100) as f32,
-                    (y + 49) as f32,
-                    200. * s.seconds as f32 / 45.,
-                    4.,
-                    GOLD,
-                    255,
-                );
-            }
-            if p.live && (p.hole.is_some() || !t.done) {
-                for j in 0..2 {
-                    let side = if j == 0 { -1. } else { 1. };
-                    let turn = if p.hole.is_some() { 1. } else { 0. };
-                    d.card(
-                        c,
-                        CAM,
-                        p.hole.unwrap_or([0; 2])[j],
-                        x as f32 + side * 34.,
-                        (y + 102) as f32,
-                        62.,
-                        72.,
-                        side * 0.055,
-                        turn,
-                        0.,
-                        win,
-                    );
-                }
-            }
-        }
-        let pot = format!("底池   {}", money(t.pot));
-        c.mid(640, 365, &pot, 35, LIGHT);
-        for x in [439., 841.] {
-            stack(
-                c,
-                CAM,
-                x,
-                362.,
-                19.,
-                (t.pot / 16000 + 2).min(8) as usize,
-                1,
-                0.,
-                0.2,
-            );
-        }
-        for i in 0..5 {
-            let x = 640. + (i as f32 - 2.) * 130.;
-            if let Some(&id) = t.board.get(i) {
-                d.card(c, CAM, id, x, 467., 116., 124., 0., 1., 0., false);
-            } else {
-                c.plaque(x - 55., 405., 110., 123., 0x36736a, 0x0d3936, 210);
-                c.emblem(x, 466., 18., 0x286158);
-            }
-        }
-        let hero = &t.players[s.you];
-        let stage = if let Some(id) = t.champion {
-            format!("{}  获得冠军", s.name(id))
-        } else if t.done {
-            if t.showdown {
-                "摊牌结算    /    U 查看分池".into()
-            } else {
-                "其余玩家弃牌，本手结束".into()
-            }
-        } else {
-            format!(
-                "{}    ·    {} 人在局",
-                match t.board.len() {
-                    3 => "翻牌",
-                    4 => "转牌",
-                    5 => "河牌",
-                    _ => "翻牌前",
-                },
-                t.players.iter().filter(|p| p.live).count()
-            )
-        };
-        c.mid(640, 578, &stage, 25, if t.done { LIGHT } else { PALE });
-        if let Some(hole) = hero.hole {
-            for (i, card) in hole.into_iter().enumerate() {
-                let side = if i == 0 { -1. } else { 1. };
-                let flip = if t.turn == 1 {
-                    smooth(self.age / 0.35)
-                } else {
-                    1.
-                };
-                d.card(
-                    c,
-                    CAM,
-                    card,
-                    640. + side * 76.,
-                    695.,
-                    136.,
-                    155.,
-                    side * 0.075,
-                    flip,
-                    0.,
-                    hero.award > 0,
-                );
-            }
-        } else {
-            c.mid(640, 702, "已淘汰 · 观战中", 28, PALE);
-        }
-        let status = if hero.live && t.board.len() >= 3 {
-            let mut cards = t.board.clone();
-            if let Some(h) = hero.hole {
-                cards.extend(h);
-            }
-            [
-                "高牌",
-                "一对",
-                "两对",
-                "三条",
-                "顺子",
-                "同花",
-                "葫芦",
-                "四条",
-                "同花顺",
-            ][(rank(&cards) >> 20) as usize]
-        } else {
-            &hero.note
-        };
-        c.plaque(
-            804.,
-            624.,
-            217.,
-            142.,
-            if self.my_turn() { LIGHT } else { BRASS },
-            NAVY,
-            255,
-        );
-        c.text(823, 663, &format!("你 · {} 号", s.you + 1), 24, LIGHT);
-        if s.you == t.button {
-            c.right(998, 663, "庄", 22, GOLD);
-        }
-        c.text(823, 711, &money(hero.chips), 32, CREAM);
-        c.text(823, 749, status, fit(c, status, 182, 22), MINT);
-        c.plaque(259., 624., 217., 142., BRASS, NAVY, 255);
-        c.text(
-            278,
-            663,
-            if t.done {
-                "本手净变化"
-            } else {
-                "本轮投入"
-            },
-            23,
-            QUIET,
-        );
-        c.text(
-            278,
-            711,
-            &if t.done {
-                value(hero.net)
-            } else {
-                money(hero.bet)
-            },
-            29,
-            if t.done && hero.net < 0 { RED } else { CREAM },
-        );
-        c.text(
-            278,
-            749,
-            if s.you == 0 {
-                "你是房主"
-            } else {
-                "联机对战"
-            },
-            21,
-            GOLD,
-        );
-        c.fade(0, 762, 1280, 52, BLACK, 0, 255, false);
-        c.rect(0., 814., 1280., 146., BLACK, 255);
+    fn footer(&self, c: &mut Painter, s: &Snapshot, t: &View) {
+        c.fade(0, 790, 1280, 58, BLACK, 0, 252, false);
+        c.rect(0., 848., 1280., 112., BLACK, 255);
         if self.my_turn() {
             c.text(
                 36,
-                823,
+                830,
                 &format!("轮到你    ·    {} 秒", s.seconds),
                 26,
                 if s.seconds <= 10 { RED } else { GOLD },
             );
             if let Some(line) = t.log.last() {
-                c.mid(637, 822, line, fit(c, line, 570, 23), CREAM);
+                c.mid(637, 829, line, fit(c, line, 570, 23), CREAM);
             }
             c.right(
                 1244,
-                822,
+                829,
                 if t.due == 0 {
                     "超时自动过牌"
                 } else {
@@ -684,8 +445,11 @@ impl App {
             } else {
                 format!("{} 位玩家分得底池", winners.len())
             };
-            c.text(44, 874, &result, 31, LIGHT);
-            c.text(44, 920, "U 查看行动、主池、边池及退款", 22, PALE);
+            let net = t.players[s.you].net;
+            c.text(35, 833, &result, 27, LIGHT);
+            c.text(35, 891, "本手净变化", 21, QUIET);
+            c.text(179, 893, &value(net), 32, if net >= 0 { MINT } else { RED });
+            c.text(35, 929, "U  查看行动、主池、边池及退款", 20, QUIET);
             if s.you != 0 {
                 c.right(
                     1238,
@@ -721,7 +485,7 @@ impl App {
             Overlay::Raise => {
                 let t = self.table().unwrap();
                 let p = &t.players[s.you];
-                c.plaque(195., 145., 890., 646., GOLD, NAVY, 255);
+                c.plaque(195., 145., 890., 646., GOLD, PANEL, 255);
                 c.mid(
                     640,
                     238,
@@ -751,7 +515,7 @@ impl App {
                 );
             }
             Overlay::Exit | Overlay::AllIn(_) => {
-                c.plaque(205., 248., 870., 470., GOLD, NAVY, 255);
+                c.plaque(205., 248., 870., 470., GOLD, PANEL, 255);
                 let (head, body) = if matches!(self.overlay, Overlay::Exit) {
                     if self.is_host() {
                         ("解散牌桌？", "所有玩家都会离开，联机进度不会保存。".into())

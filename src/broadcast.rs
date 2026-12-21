@@ -103,8 +103,13 @@ impl Broadcast {
     }
 }
 pub fn best_five(hand: &Hand, seat: usize) -> ([u8; 5], u32) {
-    let mut seven = hand.board.to_vec();
-    seven.extend(hand.hole[seat]);
+    best_known(&hand.board, hand.hole[seat])
+}
+
+/// Used at showdown by both local and network views. No private deal state needed.
+pub fn best_known(board: &[u8; 5], hole: [u8; 2]) -> ([u8; 5], u32) {
+    let mut seven = board.to_vec();
+    seven.extend(hole);
     let mut best = [0; 5];
     let mut highest = 0;
     for first in 0..7 {

@@ -1,5 +1,12 @@
 use super::*;
+use super::{
+    broadcast::{Broadcast, Shot},
+    poker::Move,
+    profile::Profile,
+};
+use crate::audio::Cue;
 use poker::{rank, Dice, Hand, Tour, FIELD, STACK};
+use std::fs;
 #[test]
 fn showdown_only_reveals_live_hands_and_runs_out_in_order() {
     let mut tour = Tour::new(false, 92);
@@ -105,19 +112,8 @@ fn score(text: &str) -> u32 {
     rank(&text.split_whitespace().map(card).collect::<Vec<_>>())
 }
 #[test]
-fn table_venue_follows_the_field_and_stack_depth_uses_the_current_blind() {
-    use screen::venue::{depth, Venue};
-    for (count, expected) in [
-        (27, Venue::Opening),
-        (19, Venue::Opening),
-        (18, Venue::Sapphire),
-        (10, Venue::Sapphire),
-        (9, Venue::Ruby),
-        (3, Venue::Ruby),
-        (2, Venue::Crown),
-    ] {
-        assert_eq!(Venue::field(count), expected);
-    }
+fn stack_depth_uses_the_current_blind() {
+    use crate::screen::depth;
     assert_eq!(depth(60000, 400), "150 BB");
     assert_eq!(depth(59800, 400), "149.5 BB");
     assert_eq!(depth(59800, 800), "74.8 BB");
@@ -421,12 +417,9 @@ fn completed_history_survives_disk_resume_without_duplication() {
     assert_eq!(loaded.history.len(), 1);
     assert_eq!(loaded.history[0].place, place);
     assert_eq!(loaded.history[0].totals.hands, number as u64);
-    let mut view = lobby();
-    let mut loaded = loaded;
-    turn(&mut view, &mut loaded, Button::Y);
-    assert!(view.page == Page::Stats);
-    turn(&mut view, &mut loaded, Button::B);
-    assert!(view.page == Page::Lobby);
+    let reopened = Profile::load(&path).unwrap();
+    assert_eq!(reopened.history.len(), 1);
+    assert_eq!(reopened.history[0].place, place);
 }
 #[test]
 fn best_five_and_kickers() {
@@ -490,53 +483,28 @@ fn layered_pots_and_ante() {
     assert_eq!(hand.pots[1].shares, vec![(1, 800)]);
 }
 #[test]
-fn all_in_call_and_raise_need_explicit_selection() {
+fn legacy_all_in_amounts_preserve_call_and_raise_semantics() {
     for action in [Move::Call, Move::Raise(3000)] {
-        let mut profile = Profile::default();
-        profile.start(false, 0, 11);
-        let tour = profile.tour.as_mut().unwrap();
-        let is_call = matches!(action, Move::Call);
-        tour.chips[0] = if is_call { 300 } else { 3000 };
-        let hand = Hand::start(vec![0, 1], 0, 400, &mut tour.chips, &mut Dice(2));
-        tour.hand = Some(hand);
-        let initial = tour.chips.clone();
-        let mut view = lobby();
-        let first_page = if is_call { Page::Table } else { Page::Raise };
-        view.page = first_page;
-        view.choice = 1;
-        view.amount = 3000;
-        turn(&mut view, &mut profile, Button::A);
-        assert!(view.page == Page::Confirm && view.choice == 0);
-        assert_eq!(profile.tour.as_ref().unwrap().chips, initial);
-        turn(&mut view, &mut profile, Button::A);
-        assert!(first_page == view.page);
-        assert_eq!(profile.tour.as_ref().unwrap().chips, initial);
-        turn(&mut view, &mut profile, Button::A);
-        turn(&mut view, &mut profile, Button::B);
-        assert!(first_page == view.page);
-        assert_eq!(profile.tour.as_ref().unwrap().chips, initial);
-        turn(&mut view, &mut profile, Button::A);
-        turn(&mut view, &mut profile, Button::Right);
-        turn(&mut view, &mut profile, Button::A);
-        let event = profile
-            .tour
-            .as_ref()
-            .unwrap()
-            .hand
-            .as_ref()
-            .unwrap()
-            .all_ins[0];
-        assert_eq!(event.amount, initial[0]);
+        let mut chips = [
+            if matches!(action, Move::Call) {
+                300
+            } else {
+                3000
+            },
+            60000,
+        ];
+        let mut hand = Hand::start(vec![0, 1], 0, 400, &mut chips, &mut Dice(2));
+        assert!(hand.play(action, &mut chips));
+        let event = hand.all_ins.last().unwrap();
         assert_eq!(event.seat, 0);
         assert_eq!(
             event.kind,
-            if is_call {
+            if matches!(action, Move::Call) {
                 poker::AllInKind::Call
             } else {
                 poker::AllInKind::Raise
             }
         );
-        assert!(Shot::AllIn(event).holds() && Shot::Recap.holds() && Shot::Compare(0).holds());
     }
 }
 #[test]

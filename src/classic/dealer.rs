@@ -99,7 +99,7 @@ impl Announcement {
             format!(
                 "{} {}",
                 text[self.verb as usize],
-                crate::classic::screen::money(self.amount)
+                crate::screen::money(self.amount)
             )
         } else {
             text[self.verb as usize].into()

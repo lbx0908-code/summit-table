@@ -1,5 +1,5 @@
-mod net;
-mod table;
+pub(crate) mod net;
+pub(crate) mod table;
 #[cfg(test)]
 mod tests;
 mod ui;
@@ -16,6 +16,7 @@ use table::View;
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Page {
     Home,
+    Network,
     Create,
     Address,
     Code,
@@ -34,7 +35,7 @@ enum Btn {
     Host,
     Join,
     Solo,
-    Classic,
+    Online,
     Nick,
     Back,
     Prev,
@@ -102,7 +103,6 @@ impl Control {
 
 pub struct App {
     pub active: bool,
-    pub classic: bool,
     pub exit: bool,
     pub cue: Option<Cue>,
     page: Page,
@@ -115,6 +115,7 @@ pub struct App {
     code: String,
     link: Option<Link>,
     snap: Option<Snapshot>,
+    prev_table: Option<View>,
     amount: i32,
     pending: bool,
     now: f32,
@@ -150,12 +151,11 @@ impl App {
     pub fn new(solo: bool) -> Self {
         Self {
             active: true,
-            classic: false,
             exit: false,
             cue: None,
             page: Page::Home,
             overlay: Overlay::None,
-            focus: Btn::Host,
+            focus: Btn::Solo,
             alias: (crate::duel::seed() % NAMES.len() as u64) as u8,
             addresses: vec![],
             index: 0,
@@ -163,6 +163,7 @@ impl App {
             code: String::new(),
             link: None,
             snap: None,
+            prev_table: None,
             amount: 0,
             pending: false,
             now: 0.,
@@ -171,6 +172,29 @@ impl App {
             remaining: 0.,
             solo,
         }
+    }
+    pub(crate) fn at_home(&self) -> bool {
+        self.active && self.page == Page::Home
+    }
+    pub(crate) fn home_online(&self) -> bool {
+        self.at_home() && self.focus == Btn::Online
+    }
+    pub(crate) fn at_network_menu(&self) -> bool {
+        self.active && self.page == Page::Network
+    }
+    pub(crate) fn return_home(&mut self) {
+        self.active = true;
+        self.page(Page::Home);
+    }
+    pub(crate) fn clock(&self) -> f32 {
+        self.now
+    }
+    pub(crate) fn scene(&self) -> Option<(&Snapshot, &View, f32, f32)> {
+        let snap = self.snap.as_ref()?;
+        Some((snap, snap.table.as_ref()?, self.now, self.age))
+    }
+    pub(crate) fn prior(&self) -> Option<&View> {
+        self.prev_table.as_ref()
     }
     #[cfg(target_os = "macos")]
     pub fn local_guest(&mut self) -> std::io::Result<()> {
@@ -208,7 +232,8 @@ impl App {
     }
     fn normal_focus(&self) -> Btn {
         match self.page {
-            Page::Home => Btn::Host,
+            Page::Home => Btn::Solo,
+            Page::Network => Btn::Host,
             Page::Address | Page::Code => Btn::Digit('1'),
             Page::Create => Btn::Create,
             Page::Room => match self.table() {
@@ -245,14 +270,16 @@ impl App {
     fn leave(&mut self) {
         self.link = None;
         self.snap = None;
+        self.prev_table = None;
         self.pending = false;
         self.code.clear();
-        self.page(Page::Home);
+        self.page(Page::Network);
     }
     fn connect(&mut self, result: Result<Link, String>) {
         match result {
             Ok(link) => {
                 self.snap = link.snapshot();
+                self.prev_table = None;
                 self.link = Some(link);
                 self.pending = false;
                 self.page(Page::Room);
@@ -287,16 +314,24 @@ impl App {
         let reconnecting = link.reconnecting();
         let old = self.table();
         let new = snapshot.table.as_ref();
-        let changed = old.map(|t| t.turn) != new.map(|t| t.turn);
+        let changed = old.map(|t| (t.number, t.turn)) != new.map(|t| (t.number, t.turn));
         if changed {
-            self.cue = Some(match new {
+            let cue = match new {
                 Some(t) if t.champion.is_some() => Cue::Stage,
                 Some(t) if t.done => Cue::Pot,
                 Some(t) if old.is_none_or(|last| last.number != t.number) => Cue::Deal,
                 Some(t) if old.is_some_and(|last| t.board.len() != last.board.len()) => Cue::Flip,
                 Some(t) if t.actor == Some(snapshot.you) => Cue::Check,
                 _ => Cue::Chips,
-            });
+            };
+            // Keep only the previous projection for this seat and this hand. Heartbeats
+            // and countdown-only snapshots must not restart the table animation.
+            self.prev_table = self
+                .snap
+                .as_mut()
+                .and_then(|s| s.table.take())
+                .filter(|last| new.is_some_and(|t| last.number == t.number));
+            self.cue = Some(cue);
             self.age = 0.;
             self.pending = false;
         } else if self.snap.as_ref().map(|s| s.aliases.len()) != Some(snapshot.aliases.len()) {
@@ -346,6 +381,15 @@ impl App {
         }
         match self.page {
             Page::Home => self.exit = true,
+            Page::Network => {
+                self.page(Page::Home);
+                self.focus = Btn::Online;
+            }
+            Page::Create => self.page(Page::Network),
+            Page::Address => {
+                self.page(Page::Network);
+                self.focus = Btn::Join;
+            }
             Page::Code => {
                 self.page(Page::Address);
                 self.focus = Btn::Continue;
@@ -355,7 +399,6 @@ impl App {
                 self.focus = Btn::Stay;
             }
             Page::Room => self.leave(),
-            _ => self.page(Page::Home),
         }
     }
     pub fn typed(&mut self, c: char) {
@@ -448,10 +491,7 @@ impl App {
                 self.address.clear();
                 self.page(Page::Address);
             }
-            Classic => {
-                self.classic = true;
-                self.exit = true;
-            }
+            Online => self.page(Page::Network),
             Solo => {
                 if self.solo {
                     self.active = false;
@@ -586,7 +626,7 @@ impl App {
             }
             return;
         }
-        if self.page == Page::Home && matches!(key, Lower | Boost) {
+        if self.at_network_menu() && matches!(key, Lower | Boost) {
             self.alias = advance_choice(self.alias as usize, NAMES.len(), forward) as u8;
             return;
         }
@@ -628,12 +668,14 @@ impl App {
             return;
         }
         let buttons = self.controls();
-        let mut options: Vec<_> = buttons.iter().filter(|b| b.enabled).map(|b| b.id).collect();
         if self.entering() {
-            // Four rows of three digits/controls followed by the wide submit button.
-            options.retain(|b| matches!(b, Btn::Digit(_) | Btn::Delete | Btn::Continue));
-            let n = options.len();
-            let i = options.iter().position(|&b| b == self.focus).unwrap_or(0);
+            // Keep the disabled decimal cell in the grid: down from 8 must still select 0.
+            let pad: Vec<_> = buttons
+                .iter()
+                .filter(|b| matches!(b.id, Btn::Digit(_) | Btn::Delete | Btn::Continue))
+                .collect();
+            let n = pad.len();
+            let i = pad.iter().position(|b| b.id == self.focus).unwrap_or(0);
             let j = match key {
                 Up if i == n - 1 => 9,
                 Down if i == n - 1 => 0,
@@ -643,8 +685,18 @@ impl App {
                 Down => (i + 3).min(n - 1),
                 _ => advance_choice(i, n, forward),
             };
-            self.focus = options[j];
+            let next = if pad[j].enabled {
+                j
+            } else {
+                advance_choice(j, n, key != Left)
+            };
+            self.focus = pad[next].id;
             return;
+        }
+        let mut options: Vec<_> = buttons.iter().filter(|b| b.enabled).map(|b| b.id).collect();
+        if matches!(self.page, Page::Home | Page::Network) {
+            // The secondary return link has its own Back key on keyboard and controller.
+            options.retain(|b| *b != Btn::Back);
         }
         if self.page == Page::Create {
             options.retain(|b| !matches!(b, Btn::Prev | Btn::Next));
@@ -727,19 +779,22 @@ impl App {
         }
         match self.page {
             Page::Home => vec![
-                b(Host, 82, 464, 430, 88, "创建牌桌"),
-                b(Join, 82, 572, 430, 88, "加入牌桌"),
-                b(Solo, 82, 680, 205, 76, "单机模式"),
-                b(Classic, 307, 680, 205, 76, "经典续档"),
+                b(Solo, 70, 474, 438, 96, "自己玩"),
+                b(Online, 70, 592, 438, 96, "真人联网"),
+                b(Back, 1074, 54, 138, 54, "J   退出"),
+            ],
+            Page::Network => vec![
+                b(Host, 70, 474, 438, 96, "创建牌桌"),
+                b(Join, 70, 592, 438, 96, "加入牌桌"),
                 Control::at(
                     Nick,
-                    82,
-                    799,
-                    430,
-                    61,
-                    format!("Q   ‹    昵称  {}    ›   E", NAMES[self.alias as usize]),
+                    70,
+                    716,
+                    438,
+                    68,
+                    format!("昵称    {}", NAMES[self.alias as usize]),
                 ),
-                b(Back, 1080, 55, 140, 56, "退出"),
+                b(Back, 1074, 54, 138, 54, "J   返回"),
             ],
             Page::Create => vec![
                 b(Prev, 198, 364, 86, 92, "←"),
@@ -835,7 +890,7 @@ impl App {
                     b(Leave, 1120, 16, 136, 56, "J  离开"),
                 ];
                 if self.my_turn() {
-                    buttons.push(b(Fold, 35, 847, 382, 86, "弃牌").when(t.due > 0));
+                    buttons.push(b(Fold, 30, 856, 397, 72, "弃牌").when(t.due > 0));
                     let call = if t.due == 0 {
                         "过牌".into()
                     } else if t.due == t.players[s.you].chips {
@@ -843,14 +898,14 @@ impl App {
                     } else {
                         format!("跟注 {}", money(t.due))
                     };
-                    buttons.push(Control::at(Call, 449, 847, 382, 86, call));
+                    buttons.push(Control::at(Call, 441, 856, 397, 72, call));
                     buttons.push(
                         b(
                             Raise,
-                            863,
-                            847,
-                            382,
-                            86,
+                            852,
+                            856,
+                            397,
+                            72,
                             if t.due + t.players[s.you].bet > 0 {
                                 "加注"
                             } else {
@@ -914,7 +969,9 @@ impl App {
         }
         if !guest {
             match frame {
-                2 => self.pick(Btn::Host),
+                1 => self.key(Input::Down),
+                2 => self.key(Input::Ok),
+                3 if self.at_network_menu() => self.key(Input::Ok),
                 4 => {
                     self.index = self
                         .addresses

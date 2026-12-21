@@ -194,15 +194,3 @@ pub fn stack(canvas:&mut Painter,camera:Camera,px:f32,py:f32,radius:f32,count:us
     let gloss:Vec<_>=(5..17).map(|segment|point(TAU*segment as f32/32.,height,0.97)).collect();
     canvas.line(&gloss,1.4,LIGHT,190);
 }
-pub fn bankroll(canvas:&mut Painter,camera:Camera,seat:usize,chips:i32){
-    if chips==0{return;}
-    let scale=if seat==0{1.}else{0.76};
-    let (cx,cy)=if seat==0{(165.,755.)}else{(273.,412.)};
-    let pieces=((chips as f32/60000.).powf(0.72)*27.).round().max(1.) as usize;
-    let counts=[(pieces*45).div_ceil(100),pieces*32/100];
-    for (index,count) in [counts[0],counts[1],pieces-counts[0]-counts[1]].into_iter().enumerate(){
-        let across=cx+(index as f32-1.)*74.*scale;
-        let down=cy+if index==1{9.*scale}else{0.};
-        stack(canvas,camera,across,down,37.*scale,count,index,0.,index as f32*0.62);
-    }
-}

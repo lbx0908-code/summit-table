@@ -2,7 +2,7 @@
 
 Invite 1–8 friends to a single-table no-limit hold’em tournament. The host plays too, for a total of 2–9 players. Empty seats stay empty. Play down to heads-up and win all the virtual chips to take the title.
 
-**Version 2.1.0 introduces multiplayer as a preview.** The new interface is in Simplified Chinese. Testing so far covers multiple clients on one Mac. Play across devices, connections over a Gizlet virtual LAN and play on handheld hardware remain unverified.
+Choose 自己玩 (Solo) or 真人联网 (Multiplayer) in the Harbor hotel. All matches use the Harbor red felt, seated characters, perspective camera, card animations and chip stacks. The UI is in Chinese. Multiple clients were tested on one Mac. Cross-device and handheld testing remains open.
 
 ## Start a table
 
@@ -24,6 +24,6 @@ After a brief connection loss, leave the game open while the client tries to rec
 
 ## Solo play and classic saves
 
-Choose **单机模式** (Solo) for a nine-player final table, a heads-up match against Vega or the 27-player Harbor tournament featured on the cover. Select **经典续档** (Resume classic) to continue a classic 0.7 tournament with your existing stats and time credits. The two versions keep separate solo saves. After quitting Classic, relaunch the game to return to the multiplayer menu.
+Choose 自己玩 for the nine-seat final, Vega duel or the 27-person Harbor tournament. Existing 2.1 solo saves are supported. An empty profile can import a compatible unfinished 0.7 tournament without rewriting the original. Legacy special rules, time credits and history remain in the original profile.
 
 Chip sounds use fartheststar’s Poker Chips recordings (CC0). The font is based on Noto Sans SC (SIL OFL 1.1). Solo scenes and fictional characters use artwork generated for the game.

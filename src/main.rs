@@ -5,7 +5,9 @@ mod broadcast;
 mod classic;
 mod dealer;
 mod duel;
+mod harbor;
 mod lan;
+mod legacy;
 mod objects;
 mod playback;
 #[allow(dead_code)]
@@ -16,7 +18,7 @@ mod stats;
 mod strategy;
 
 use crate::{
-    duel::{Career, Input, Mode, Session},
+    duel::{Career, Input, Mode},
     screen::Screen,
 };
 use gizlet_device_input::{Button, InputConfig};
@@ -60,9 +62,6 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     if args.get(1).is_some_and(|arg| arg == "--simulate") {
         return playback::simulate();
     }
-    if args.iter().any(|s| s == "--classic") {
-        return classic::run();
-    }
     let tournament_smoke = args.iter().any(|arg| arg == "--smoke-tournament");
     let smoke = tournament_smoke || args.iter().any(|arg| arg == "--smoke");
     let lan_smoke = cfg!(target_os = "macos") && args.iter().any(|s| s == "--smoke-lan");
@@ -86,18 +85,24 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         Ok(lock)
     });
     let profile = if lock.is_ok() {
-        Career::load(&path).ok()
+        let mut career = Career::load(&path).ok();
+        if temporary.is_none() && !path.try_exists()? {
+            if let Some(new) = &mut career {
+                if legacy::import_legacy(new, &classic::profile::location()) {
+                    new.save(&path)?;
+                }
+            }
+        }
+        career
     } else {
         None
     };
-    let can_save = profile.is_some();
-    let mut lan = lan::App::new(can_save);
-    lan.active = !smoke;
+    let mut game = harbor::Harbor::new(profile);
+    game.lobby.active = !smoke;
     #[cfg(target_os = "macos")]
     if args.iter().any(|arg| arg == "--local-seat") {
-        lan.local_guest()?;
+        game.lobby.local_guest()?;
     }
-    let mut state = Session::new(profile.unwrap_or_default());
     let mut input = gizlet_device_input::Input::new(InputConfig::load());
     let mut screen = Screen::new();
     let bindings = [
@@ -128,13 +133,13 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         } else {
             (1024, 768)
         };
-        rl::InitWindow(w, h, c"巅峰牌桌 2.1  ·  局域网对战".as_ptr());
+        rl::InitWindow(w, h, c"巅峰牌桌 2.2  ·  海港邀请赛".as_ptr());
         if !rl::IsWindowReady() {
             return Err("Game window unavailable".into());
         }
         #[cfg(target_os = "macos")]
         if args.iter().any(|arg| arg == "--local-seat") {
-            rl::SetWindowTitle(c"巅峰牌桌 2.1  ·  本机玩家".as_ptr());
+            rl::SetWindowTitle(c"巅峰牌桌 2.2  ·  海港邀请赛 · 本机玩家".as_ptr());
             rl::SetWindowSize(768, 576);
             let monitor = rl::GetCurrentMonitor();
             rl::SetWindowPosition((rl::GetMonitorWidth(monitor) - 782).max(0), 92);
@@ -155,7 +160,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         let mut frames = 0;
         let mut pointer = false;
         let mut dragging = false;
-        while !rl::WindowShouldClose() && !lan.exit {
+        while !rl::WindowShouldClose() && !game.lobby.exit {
             let clock = Instant::now();
             let seconds = (clock - last_time).as_secs_f32().min(0.10);
             last_time = clock;
@@ -169,25 +174,24 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 height: scale * 960.,
             };
             let focused = cfg!(feature = "gizlet-os") || rl::IsWindowFocused();
-            if lan.active {
-                lan.tick(seconds);
-            }
+            game.tick(seconds, focused);
             #[cfg(target_os = "macos")]
             if lan_smoke {
-                lan.smoke_step(frames, args.iter().any(|s| s == "--local-seat"))?;
+                game.lobby
+                    .smoke_step(frames, args.iter().any(|s| s == "--local-seat"))?;
             }
             let frame = input.read(rl::GetTime(), false);
             let mut used = false;
-            if lan.active && focused && lan.entering() {
+            if game.lobby.active && focused && game.lobby.entering() {
                 let mut ch = rl::GetCharPressed();
                 while ch > 0 {
                     if let Some(c) = char::from_u32(ch as u32) {
-                        lan.typed(c);
+                        game.lobby.typed(c);
                     }
                     ch = rl::GetCharPressed();
                 }
                 if rl::IsKeyPressed(rl::KeyboardKey::KEY_BACKSPACE as i32) {
-                    lan.erase();
+                    game.lobby.erase();
                     used = true;
                 }
             }
@@ -195,7 +199,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 let index = button as usize;
                 let down = frame.active(button);
                 let held = &mut holding[index];
-                let repeat = (state.page == duel::Page::Amount || lan.editing_amount())
+                let repeat = (game.solo.page == duel::Page::Amount || game.lobby.editing_amount())
                     && matches!(event, Input::Left | Input::Right | Input::Up | Input::Down);
                 if !down {
                     *held = 0.;
@@ -206,13 +210,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     if previous[index] {
                         *held = 0.28;
                     }
-                    if lan.active && event != Input::Sound {
-                        lan.key(event);
-                    } else if event == Input::Sound && !can_save {
-                        state.career.muted = !state.career.muted;
-                    } else {
-                        state.key(event);
-                    }
+                    game.key(event);
                     used = true;
                 }
                 previous[index] = down;
@@ -220,16 +218,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             let mouse = rl::GetMousePosition();
             let across = ((mouse.x - dest.x) / scale).floor() as i32;
             let down = ((mouse.y - dest.y) / scale).floor() as i32;
-            let target = if lan.active {
-                None
-            } else {
-                screen::hit(&state, across, down)
-            };
-            let hovering = if lan.active {
-                lan.hit(across, down)
-            } else {
-                target.is_some()
-            };
+            let hovering = game.hit(across, down);
             if hovering != pointer {
                 pointer = hovering;
                 rl::SetMouseCursor(if pointer {
@@ -239,42 +228,23 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 } as i32);
             }
             let left = rl::MouseButton::MOUSE_BUTTON_LEFT as i32;
-            if !focused || state.page != duel::Page::Amount || !rl::IsMouseButtonDown(left) {
+            if !focused || game.solo.page != duel::Page::Amount || !rl::IsMouseButtonDown(left) {
                 dragging = false;
             }
             if focused && !used {
                 if rl::IsMouseButtonPressed(rl::MouseButton::MOUSE_BUTTON_RIGHT as i32)
-                    && (lan.active || state.page != duel::Page::Harbor)
+                    && (!game.lobby.active || !game.lobby.at_home())
                 {
-                    if lan.active {
-                        lan.key(Input::Back);
-                    } else {
-                        state.key(Input::Back);
-                    }
-                    used = true;
+                    game.key(Input::Back);
                 } else if rl::IsMouseButtonPressed(left) {
-                    if lan.active {
-                        lan.click(across, down);
-                        used = true;
-                    } else if let Some(control) = target {
-                        dragging = matches!(control, screen::Target::Slider(_));
-                        control.select(&mut state);
-                        used = true;
-                    }
+                    dragging = game.click(across, down);
                 } else if dragging {
-                    screen::slider(across).select(&mut state);
+                    game.slide(across);
                 }
-            }
-            if state.leave {
-                state.leave = false;
-                lan.active = true;
-            }
-            if !used && focused && !lan.active {
-                state.tick(seconds);
             }
             if smoke {
                 match frames {
-                    3 => state.enter(
+                    3 => game.solo.enter(
                         if tournament_smoke {
                             Mode::Tournament
                         } else {
@@ -282,30 +252,26 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         },
                         23,
                     ),
-                    10 => state.key(Input::Ok),
-                    15 => state.key(Input::Book),
-                    17 => state.key(Input::Right),
-                    20 => state.key(Input::Back),
-                    23 => state.key(Input::Back),
-                    25 => state.key(Input::Up),
-                    26 => state.key(Input::Ok),
-                    28 => state.key(Input::Right),
-                    29 => state.key(Input::Ok),
+                    10 => game.solo.key(Input::Ok),
+                    15 => game.solo.key(Input::Book),
+                    17 => game.solo.key(Input::Right),
+                    20 => game.solo.key(Input::Back),
+                    23 => game.solo.key(Input::Back),
+                    25 => game.solo.key(Input::Up),
+                    26 => game.solo.key(Input::Ok),
+                    28 => game.solo.key(Input::Right),
+                    29 => game.solo.key(Input::Ok),
                     _ => {}
                 }
             }
-            if let Some(cue) = lan.cue.take().or_else(|| state.cue.take()) {
-                audio.play(cue, state.career.muted);
+            if let Some(cue) = game.lobby.cue.take().or_else(|| game.solo.cue.take()) {
+                audio.play(cue, game.solo.career.muted);
             }
-            if state.changed {
-                state.save_error = state.career.save(&path).is_err();
-                state.changed = false;
+            if game.solo.changed {
+                game.solo.save_error = game.solo.career.save(&path).is_err();
+                game.solo.changed = false;
             }
-            if lan.active {
-                screen.multiplayer(&lan);
-            } else {
-                screen.draw(&state);
-            }
+            game.draw(&mut screen);
             rl::UpdateTexture(texture, screen.art.buffer.data().as_ptr().cast());
             rl::BeginDrawing();
             rl::ClearBackground(rl::Color {
@@ -338,14 +304,14 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 break;
             }
         }
-        if state.save_error {
-            state.career.save(&path)?;
+        if game.solo.save_error {
+            game.solo.career.save(&path)?;
         }
         drop(audio);
         rl::UnloadTexture(texture);
         rl::CloseWindow();
         #[cfg(target_os = "macos")]
-        if lan_smoke && !lan.finished_smoke() {
+        if lan_smoke && !game.lobby.finished_smoke() {
             return Err("LAN window test did not finish".into());
         }
         if smoke {
@@ -360,11 +326,6 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             }
             println!("Window smoke passed: {frames} frames, required modes saved and reloaded");
         }
-    }
-    if lan.classic {
-        drop(screen);
-        drop(lock);
-        return classic::run();
     }
     Ok(())
 }

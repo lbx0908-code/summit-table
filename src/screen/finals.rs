@@ -1,6 +1,8 @@
 use super::*;
 use crate::dealer::Verb;
 use crate::stats::position;
+mod frame;
+use frame::{SeatView,TableFrame};
 
 pub(super) struct Arena{
     full:Pixmap,empty:Pixmap,sides:Pixmap,scene:Pixmap,present:u16,
@@ -89,7 +91,7 @@ fn seat_note(state:&Session,seat:usize)->(String,u32){
     let game=state.game();let hand=&game.hand;
     let id=hand.ids[seat];
     if state.beat==Beat::Result{
-        if game.chips[id]==0{return (format!("第 {} 名",game.places[id]),RED);}
+        if game.chips[id]==0{return (if game.places[id]>0{format!("第 {} 名",game.places[id])}else{"出局".into()},RED);}
         let payout=game.award(seat);
         if payout>0{return (format!("收 {}",money(payout)),MINT);}
     }
@@ -108,28 +110,30 @@ fn seat_note(state:&Session,seat:usize)->(String,u32){
     if street==0 && hand.bets[seat]>0{return (money(hand.bets[seat]),CREAM);}
     ("".into(),QUIET)
 }
-fn nameplate(canvas:&mut Painter,state:&Session,seat:usize){
-    let game=state.game();let hand=&game.hand;
-    let id=hand.ids[seat];let at=SEATS[id];
-    let acting=state.beat==Beat::Think && hand.actor==seat;
-    let winner=matches!(state.beat,Beat::Collect|Beat::Result) && game.award(seat)>0;
-    let gone=!hand.live[seat];
+fn fitted(canvas:&Painter,text:&str,preferred:u16,space:i32)->u16{
+    let width=canvas.measure(text,preferred,false).max(1);
+    (preferred as i32*space/width).clamp(13,preferred as i32) as u16
+}
+fn nameplate(canvas:&mut Painter,player:&SeatView){
+    let at=SEATS[player.slot];let acting=player.timer.is_some();let winner=player.award>0;let gone=!player.live;
     let shade=if gone{0x19151a}else if acting{0x402719}else if winner{0x10382e}else{0x121621};
     let line=if acting{LIGHT}else if winner{MINT}else if gone{0x5e4542}else{0xad834b};
     let left=at.center-90;let top=at.top;
     canvas.plaque(left as f32,top as f32,180.,60.,line,shade,245);
-    let cash=money(public_stack(state,seat));
-    canvas.text(left+12,top+25,name(state,seat),22,if gone{QUIET}else{LIGHT});
-    canvas.right(left+168,top+25,&cash,21,if gone{QUIET}else{CREAM});
-    let tag=position(hand.ids.len(),hand.button,seat,false);
-    let label=if state.table_player(seat)==0{tag.to_owned()}else{format!("{} · {}",tag,super::opponent_style(state,seat))};
-    let (note,color)=seat_note(state,seat);
-    let width=canvas.measure(&label,16,false);
-    canvas.text(left+12,top+50,&label,16,if gone{QUIET}else{GOLD});
-    let size=if canvas.measure(&note,19,false)+width>151{15}else{19};
-    canvas.right(left+168,top+51,&note,size,color);
-    if acting{
-        canvas.rect((left+9) as f32,(top+56) as f32,162.*(1.-state.age/state.wait).max(0.),4.,GOLD,255);
+    let cash=money(player.chips);
+    let cash_size=fitted(canvas,&cash,21,79);
+    let free=150-canvas.measure(&cash,cash_size,false);
+    canvas.text(left+12,top+25,&player.name,fitted(canvas,&player.name,22,free),if gone{QUIET}else{LIGHT});
+    canvas.right(left+168,top+25,&cash,cash_size,if gone{QUIET}else{CREAM});
+    let (note,color)=&player.note;
+    let role=if canvas.measure(&player.role,16,false)+canvas.measure(note,15,false)>151 {
+        player.role.split(" · ").next().unwrap_or(&player.role)
+    }else{&player.role};
+    canvas.text(left+12,top+50,role,16,if gone{QUIET}else{GOLD});
+    let size=fitted(canvas,note,19,151-canvas.measure(role,16,false));
+    canvas.right(left+168,top+51,note,size,*color);
+    if let Some(left_time)=player.timer{
+        canvas.rect((left+9) as f32,(top+56) as f32,162.*left_time,4.,GOLD,255);
     }
 }
 
@@ -160,44 +164,39 @@ fn dealer_button(canvas:&mut Painter,camera:Camera,id:usize){
     let size=(radius*0.96) as u16;
     canvas.display(center.round() as i32,(base+radius*0.33).round() as i32,"D",size,0x261b14);
 }
-fn deal_pair(canvas:&mut Painter,deck:&Deck,camera:Camera,state:&Session,seat:usize,five:Option<[u8;5]>){
-    let game=state.game();let hand=&game.hand;
-    let id=hand.ids[seat];let at=SEATS[id];let hero=id==0;
-    let folding=state.beat==Beat::Action && hand.last.is_some_and(|last|last.0==id);
-    let discard=if hand.live[seat]{0.}else if folding{smooth(state.age/0.29)}else{1.};
+fn deal_pair(canvas:&mut Painter,deck:&Deck,camera:Camera,frame:&TableFrame,seat:usize){
+    let player=&frame.seats[seat];let id=player.slot;let at=SEATS[id];let hero=id==0;
+    let discard=if player.live{0.}else if player.folding{smooth(frame.age/0.29)}else{1.};
     if discard>=1. && !hero{return;}
-    let flipped=state.revealed(seat);
-    let turn=if flipped{
-        if state.beat==Beat::Reveal{smooth((state.age-seat as f32*0.028)/0.55)}else{1.}
-    }else{0.};
+    let turn=if player.cards.is_none(){0.}else if let Some(t)=frame.reveal{smooth((t-seat as f32*0.028)/0.55)}else{1.};
     let near=id==1 || id==8;
     let width=if hero{154.}else if near{64.}else{51.};
     let height=if hero{151.}else if near{58.}else{44.};
-    let order=(seat+hand.ids.len()-hand.button-1)%hand.ids.len();
+    let count=frame.seats.len();
+    let order=(seat+count-frame.dealer-1)%count;
     for index in 0..2{
-        let delay=(index*hand.ids.len()+order) as f32*0.048;
-        let travel=if state.beat==Beat::Deal{smooth((state.age-delay)/0.41)}else{1.};
+        let delay=(index*count+order) as f32*0.048;
+        let travel=frame.deal.map_or(1.,|age|smooth((age-delay)/0.41));
         if travel==0.{continue;}
         let offset=if index==0{-1.}else{1.};
         let separation=if hero{0.54}else{0.31+turn*0.21};
         let direction=if hero{0.}else if id<5{1.}else{-1.};
         let px=at.across+offset*width*separation+direction*(7.+turn*12.);
         let py=at.down+if hero{discard*28.}else{0.};
-        let card=hand.hole[seat][index];
+        let card=player.cards.map_or(52,|cards|cards[index]);
         deck.card(canvas,camera,card,640.+(px-640.)*travel,426.+(py-426.)*travel,
             width*if hero{1.-discard*0.24}else{1.-discard},height*if hero{1.-discard*0.26}else{1.-discard},
             offset*if hero{0.104}else{0.10-turn*0.07}+(1.-travel)*1.2,
-            if hero{travel}else{turn},(1.-travel)*24.,five.is_some_and(|best|best.contains(&card)));
+            if hero && player.cards.is_some(){travel}else{turn},(1.-travel)*24.,frame.five.is_some_and(|best|best.contains(&card)));
     }
 }
 
-fn community(canvas:&mut Painter,deck:&Deck,camera:Camera,state:&Session,five:Option<[u8;5]>){
-    let game=state.game();let hand=&game.hand;
-    let pool=if matches!(state.beat,Beat::Collect|Beat::Result){game.settled_pot()}else{game.pot()};
+fn community(canvas:&mut Painter,deck:&Deck,camera:Camera,frame:&TableFrame){
+    let pool=frame.pot;
     let label=format!("底池   {}",money(pool));
     canvas.oval(640.,410.,153.,26.,0x30040f,135);
     canvas.mid(640,420,&label,31,LIGHT);
-    if !matches!(state.beat,Beat::Collect|Beat::Result){
+    if !frame.settled{
         let count=((pool as f32/1200.).sqrt().round() as usize).clamp(2,11);
         for (offset,size,kind) in [(-177.,count,0),(-148.,count/2,1),(154.,count/2,2),(182.,count,3)]{
             stack(canvas,camera,640.+offset,419.,17.,size,kind,0.,offset);
@@ -205,62 +204,57 @@ fn community(canvas:&mut Painter,deck:&Deck,camera:Camera,state:&Session,five:Op
     }
     for index in 0..5{
         let center=640.+(index as f32-2.)*132.;
-        if index<state.visible{
-            let progress=state.board_progress(index);
+        if index<frame.board.len(){
+            let progress=frame.progress[index];
             if progress==0.{continue;}
-            let card=hand.board[index];
-            deck.card(canvas,camera,card,center+(1020.-center)*(1.-progress),510.-(1.-progress)*40.,118.,102.,0.,progress,0.,five.is_some_and(|best|best.contains(&card)));
+            let card=frame.board[index];
+            deck.card(canvas,camera,card,center+(1020.-center)*(1.-progress),510.-(1.-progress)*40.,118.,102.,0.,progress,0.,frame.five.is_some_and(|best|best.contains(&card)));
         }else{
             canvas.rect(center-57.,459.,114.,100.,0x290410,50);
             canvas.line(&[(center-55.,480.),(center-55.,459.),(center-33.,459.)],1.8,0xefad86,140);
             canvas.line(&[(center+34.,559.),(center+56.,559.),(center+56.,540.)],1.8,0xefad86,140);
         }
     }
-    let status=if state.beat==Beat::Result{
-        let winner=hand.main_winners[0];
-        if hand.showdown{format!("{}    ·    {}",if hand.main_winners.len()>1{"平分主池"}else{name(state,winner)},category(best_five(hand,winner).1))}
-        else{format!("{}  赢得底池",name(state,winner))}
-    }else{format!("{}    ·    {} 人在局",stage(state.visible),hand.live.iter().filter(|&&live|live).count())};
-    canvas.mid(640,603,&status,23,CREAM);
+    canvas.mid(640,603,&frame.caption,fitted(canvas,&frame.caption,23,590),CREAM);
 }
 
-fn header(canvas:&mut Painter,state:&Session){
-    let game=state.game();let hand=&game.hand;
-    let count=hand.ids.len();
+fn header(canvas:&mut Painter,f:&TableFrame){
     canvas.rect(0.,0.,1280.,52.,0x0b0e17,255);
     canvas.fade(0,52,1280,32,0x0b0e17,242,0,false);
     canvas.emblem(34.,28.,19.,GOLD);
-    let title=if state.mode==Mode::Tournament{"海港赛"}else{table_name(count)};
-    canvas.text(65,37,&format!("{}  ·  {} 人    /    第 {:02} 手",title,count,game.number),23,LIGHT);
-    canvas.mid(666,36,&format!("盲注  {} / {}     前注  {}",money(small_blind(hand.bb)),money(hand.bb),money(hand.ante)),21,CREAM);
-    canvas.right(1248,37,"U   排名与记录",22,GOLD);
+    let identity=format!("{}  ·  {} 人    /    第 {:02} 手",f.title,f.seats.len(),f.number);
+    canvas.text(65,37,&identity,fitted(canvas,&identity,23,370),LIGHT);
+    let blinds=format!("盲注  {} / {}     前注  {}",money(small_blind(f.bb)),money(f.bb),money(f.ante));
+    canvas.mid(666,36,&blinds,fitted(canvas,&blinds,21,448),CREAM);
+    if !f.online{canvas.right(1248,37,if f.duel{"U   交锋手册"}else{"U   排名与记录"},22,GOLD);}
 }
 
-fn player_panel(canvas:&mut Painter,camera:Camera,state:&Session){
-    let game=state.game();let hand=&game.hand;
-    let chips=public_stack(state,0);
+fn player_panel(canvas:&mut Painter,camera:Camera,frame:&TableFrame){
+    let Some(player)=frame.seats.iter().find(|p|p.slot==0) else{
+        canvas.plaque(430.,663.,420.,88.,GOLD,0x15131b,235);
+        canvas.mid(640,719,"已淘汰    ·    观战中",29,CREAM);return;
+    };
+    let chips=player.chips;
     let pieces=(((chips as f32/60000.).sqrt()*27.).round() as usize).min(45);
     for (index,fraction) in [0.26,0.45,0.29].into_iter().enumerate(){
         let count=if pieces>0{((pieces as f32*fraction).round() as usize).max(1)}else{0};
         stack(canvas,camera,180.+index as f32*73.,739.-if index==1{21.}else{0.},37.,count,index,0.,index as f32*1.3);
     }
-    let revealed=state.face_up_board();
-    let detail=if !hand.live[0]{"已弃牌"}else if revealed>=3{
-        let mut known=hand.board[..revealed].to_vec();known.extend(hand.hole[0]);
-        category(rank(&known))
+    let visible=frame.board.iter().enumerate().take_while(|(i,_)|frame.progress[*i]>=0.5).count();
+    let detail=if !player.live{"已弃牌"}else if visible>=3 && player.cards.is_some(){
+        let mut known=frame.board[..visible].to_vec();known.extend(player.cards.unwrap());category(rank(&known))
     }else if chips==0{"全下"}else{"翻牌前"};
-    let active=state.beat==Beat::Choice;
-    let at=SEATS[0];
-    let left=at.center-162;
+    let active=player.timer.is_some();
+    let at=SEATS[0];let left=at.center-162;
     canvas.plaque(left as f32,at.top as f32,324.,126.,if active{LIGHT}else{GOLD},0x15131b,235);
-    canvas.text(left+21,677,"你",27,LIGHT);
-    canvas.text(left+66,676,position(hand.ids.len(),hand.button,0,true),21,QUIET);
+    let who=if frame.online{format!("你 · {}",player.name)}else{"你".into()};
+    canvas.text(left+21,677,&who,if frame.online{20}else{27},LIGHT);
+    let x=left+if frame.online{141}else{66};
+    canvas.text(x,676,&player.role,fitted(canvas,&player.role,21,left+222-x),QUIET);
     canvas.right(left+303,677,detail,22,MINT);
     canvas.text(left+21,719,&money(chips),31,CREAM);
-    canvas.right(left+303,716,&depth(chips,hand.bb),23,GOLD);
-    let line=if state.beat==Beat::Result{format!("本手投入  {}",money(game.before[0]-game.behind(0)))}
-        else if game.behind(0)==0{"ALL IN".into()}else{format!("本轮投入  {}",money(hand.bets[0]))};
-    canvas.text(left+21,751,&line,20,QUIET);
+    canvas.right(left+303,716,&depth(chips,frame.bb),23,GOLD);
+    canvas.text(left+21,751,&frame.hero_line,fitted(canvas,&frame.hero_line,20,277),if active && frame.online{GOLD}else{QUIET});
 }
 
 fn footer(canvas:&mut Painter,state:&Session){
@@ -276,7 +270,10 @@ fn footer(canvas:&mut Painter,state:&Session){
             else{format!("大盲前注  {}",money(hand.ante))}
         });
         canvas.text(157,835,&last,23,CREAM);
-        canvas.right(1114,835,"← →  选择    Enter  确认",20,QUIET);
+        if state.mode==Mode::Duel {
+            if let Some(odds)=pot_odds(game){canvas.right(1114,835,&odds,20,LIGHT);}
+            else{canvas.right(1114,835,"← →  选择    Enter  确认",20,QUIET);}
+        }else{canvas.right(1114,835,"← →  选择    Enter  确认",20,QUIET);}
         Screen::actions(canvas,state,true,&state.action_slots());
     }else if state.beat==Beat::Result{
         let net=game.chips[0]-game.before[0];
@@ -285,7 +282,9 @@ fn footer(canvas:&mut Painter,state:&Session){
             hand.ids.iter().filter(|&&id|game.chips[id]==0).count()
         }else{hand.ids.len()-game.survivors()};
         let pools=hand.pots.iter().filter(|pot|!pot.refund).count();
-        let summary=if state.match_over(){
+        let summary=if state.mode==Mode::Duel && state.match_over(){
+            format!("{}赢得单挑",name(state,usize::from(game.chips[0]==0)))
+        }else if state.match_over(){
             let place=if state.mode==Mode::Tournament{state.tournament().finish.unwrap_or(0)}else{game.places[0]};
             format!("你的名次    第 {} 名",place)
         }
@@ -298,7 +297,11 @@ fn footer(canvas:&mut Painter,state:&Session){
         let refund=game.pot()-game.settled_pot();
         let message=if refund>0{format!("{}    ·    退回 {}",pool,money(refund))}else{pool};
         canvas.text(422,889,&message,23,CREAM);
-        canvas.text(35,929,"U  查看排名、本手复盘和淘汰名次",20,QUIET);
+        if state.mode==Mode::Duel && hand.showdown {
+            let winner=hand.main_winners[0];let win=best_five(hand,winner).1;let rival=best_five(hand,1-winner).1;
+            let reason=if win>>20!=rival>>20{format!("{}  >  {}",category(win),category(rival))}else{settle_reason(win,rival,true)};
+            canvas.text(35,929,&reason,20,QUIET);
+        }else{canvas.text(35,929,if state.mode==Mode::Duel{"U  查看交锋手册"}else{"U  查看排名、本手复盘和淘汰名次"},20,QUIET);}
         let title=if state.match_over(){"查看赛果"}else if out>0 && remaining==2{"进入冠军单挑"}else if out>0 && remaining==3{"进入三强争夺"}else{"下一手"};
         canvas.button(869,853,377,title,true,true);
     }else{
@@ -310,7 +313,7 @@ fn footer(canvas:&mut Painter,state:&Session){
             Beat::Collect=>"分配底池".into(),
             _=>action.unwrap_or_default(),
         };
-        canvas.text(35,835,if state.mode==Mode::Tournament{"海港邀请赛    /    27 人锦标赛"}else{"海港邀请赛    /    九人决赛桌"},21,GOLD);
+        canvas.text(35,835,match state.mode{Mode::Tournament=>"海港邀请赛    /    27 人锦标赛",Mode::Final=>"海港邀请赛    /    九人决赛桌",Mode::Duel=>"海港邀请赛    /    冠军单挑"},21,GOLD);
         canvas.text(35,898,&caption,30,CREAM);
         canvas.button(869,853,377,if hand.live[0] && game.behind(0)>0{"Enter  跳过动画"}else{"Enter  直接看结果"},false,true);
     }
@@ -318,41 +321,35 @@ fn footer(canvas:&mut Painter,state:&Session){
 
 impl Screen{
     pub(super) fn final_table(&mut self,state:&Session){
-        let game=state.game();let hand=&game.hand;let canvas=&mut self.art;
-        let zoom=match state.beat{
-            Beat::Reveal=>0.018*(PI*(state.age/1.02).min(1.)).sin(),
-            Beat::Board=>0.008*(PI*(state.age/0.86).min(1.)).sin(),
-            _=>0.,
-        };
-        let camera=Camera{zoom:1.004+zoom+0.0015*(state.time*0.56).sin(),slide:1.3*(state.time*0.47).sin()};
-        self.arena.draw(canvas,camera,&hand.ids);
-        header(canvas,state);
-        let five=if hand.showdown && matches!(state.beat,Beat::Collect|Beat::Result){Some(best_five(hand,hand.main_winners[0]).0)}else{None};
-        for (seat,&id) in hand.ids.iter().enumerate().skip(1){
-            seat_pile(canvas,camera,id,public_stack(state,seat));
-            deal_pair(canvas,&self.deck,camera,state,seat,five);
-            nameplate(canvas,state,seat);
+        self.draw_arena(&TableFrame::solo(state));
+        footer(&mut self.art,state);
+    }
+    pub(super) fn network_table(&mut self, room:&crate::lan::net::Snapshot, view:&crate::lan::table::View, prior:Option<&crate::lan::table::View>,time:f32,age:f32){
+        if let Some(frame)=TableFrame::network(room,view,prior,time,age){self.draw_arena(&frame);}
+        else {self.art.rect(0.,0.,1280.,960.,0x131721,255);self.art.mid(640,480,"正在同步牌桌",30,LIGHT);}
+    }
+    fn draw_arena(&mut self,frame:&TableFrame){
+        let canvas=&mut self.art;
+        let camera=Camera{zoom:1.004+frame.zoom+0.0015*(frame.time*0.56).sin(),slide:1.3*(frame.time*0.47).sin()};
+        let slots:Vec<_>=frame.seats.iter().map(|p|p.slot).collect();
+        self.arena.draw(canvas,camera,&slots);
+        header(canvas,frame);
+        for (seat,player) in frame.seats.iter().enumerate().filter(|(_,p)|p.slot!=0){
+            seat_pile(canvas,camera,player.slot,player.chips);
+            deal_pair(canvas,&self.deck,camera,frame,seat);
+            nameplate(canvas,player);
         }
-        community(canvas,&self.deck,camera,state,five);
-        player_panel(canvas,camera,state);
-        dealer_button(canvas,camera,hand.ids[hand.button]);
-        deal_pair(canvas,&self.deck,camera,state,0,five);
-        let pile=|id:usize|{
-            let at=SEATS[id];
-            if id==0{(242.,722.)}else{(at.across+if id<5{-60.}else{60.},at.down+8.)}
-        };
-        if state.beat==Beat::Action{
-            if let Some((id,_,amount))=hand.last{
-                if amount>0 && state.age<0.53{Self::push(canvas,camera,pile(id),(470.,410.),state.age/0.52,amount);}
-            }
+        community(canvas,&self.deck,camera,frame);
+        player_panel(canvas,camera,frame);
+        dealer_button(canvas,camera,slots[frame.dealer]);
+        if let Some(hero)=slots.iter().position(|&slot|slot==0){deal_pair(canvas,&self.deck,camera,frame,hero);}
+        let pile=|slot:usize|{let at=SEATS[slot];if slot==0{(242.,722.)}else{(at.across+if slot<5{-60.}else{60.},at.down+8.)}};
+        if let Some((id,amount))=frame.push{
+            if amount>0 && frame.age<0.53{Self::push(canvas,camera,pile(id),(470.,410.),frame.age/0.52,amount);}
         }
-        if state.beat==Beat::Collect{
-            for (seat,&id) in hand.ids.iter().enumerate(){
-                let amount=game.award(seat);
-                if amount>0{Self::push(canvas,camera,(620.,407.),pile(id),state.age/0.82,amount);}
-            }
+        if let Some(age)=frame.collect.filter(|t|*t<=0.84){
+            for p in &frame.seats{if p.award>0{Self::push(canvas,camera,(620.,407.),pile(p.slot),age/0.82,p.award);}}
         }
-        footer(canvas,state);
     }
 
     pub(super) fn standings(&mut self,state:&Session){
@@ -389,7 +386,7 @@ impl Screen{
                     canvas.text(278,392+index as i32*60,key,25,QUIET);
                     canvas.right(1002,392+index as i32*60,value,26,LIGHT);
                 }
-                canvas.mid(640,719,"Alpha 5 · 27 人海港赛",23,GOLD);
+                canvas.mid(640,719,"海港邀请赛 · 27 人锦标赛",23,GOLD);
                 canvas.mid(640,759,"Enter  返回",23,CREAM);
                 return;
             }
@@ -425,9 +422,9 @@ impl Screen{
                     let color=if hero{GOLD}else if tour.chips[id]==0{QUIET}else{CREAM};
                     let rank=if tour.chips[id]==0{
                         if tour.places[id]>0{tour.places[id]}
-                        else{tour.last_eliminated.iter().position(|&out|out==id).map_or(27,|place|27-place)}
+                        else{0}
                     }else{1+tour.chips.iter().filter(|&&chips|chips>tour.chips[id]).count()};
-                    canvas.text(left,baseline,&format!("{:02}",rank),19,color);
+                    canvas.text(left,baseline,&if rank==0{"—".into()}else{format!("{:02}",rank)},19,color);
                     canvas.text(left+49,baseline,NAMES[id],21,color);
                     if tour.chips[id]>0{
                         canvas.right(left+296,baseline,&money(tour.chips[id]),21,color);
@@ -524,3 +521,6 @@ impl Screen{
         canvas.button(654,748,380,"Enter  返回",true,true);
     }
 }
+
+#[cfg(test)]
+mod checks;

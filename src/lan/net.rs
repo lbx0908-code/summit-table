@@ -102,6 +102,18 @@ impl Snapshot {
         let chips = |v: i32| (0..=540_000).contains(&v);
         t.players.len() == n
             && t.button < n
+            && t.players[t.button].in_hand
+            && t.players.iter().filter(|p| p.in_hand).count() >= 2
+            && t.players.iter().enumerate().all(|(id, p)| {
+                let visible = p.in_hand && (id == self.you || (t.showdown && t.done && p.live));
+                p.hole.is_some() == visible && (!p.live || p.in_hand)
+            })
+            && (!t.showdown || (t.done && t.board.len() == 5))
+            && t.actor.is_none_or(|id| {
+                t.players
+                    .get(id)
+                    .is_some_and(|p| p.in_hand && p.live && p.chips > 0)
+            })
             && t.actor.is_none_or(|id| id < n)
             && t.champion.is_none_or(|id| id < n)
             && t.done == t.actor.is_none()

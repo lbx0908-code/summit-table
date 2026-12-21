@@ -1,28 +1,29 @@
 id = "games.summit-table.championship"
 name = "Summit Table"
-version = "2.1.0"
+version = "2.2.0"
 kind = "app"
 category = "game"
 subcategories = ["strategy", "simulation"]
 runtime = 1
-color = "#12504C"
-description = "Host a no-limit hold’em tournament for 2–9 players on a trusted LAN or a shared Gizlet virtual LAN. This multiplayer preview has a Chinese interface, solo events and a separate option to resume classic 0.7 saves."
+color = "#6B1422"
+description = "Join the Harbor Invitational. Play a solo tournament, a heads-up duel or a private 2–9 player table on the same red felt with seated characters, perspective cards and stacked chips. Supports trusted local and Gizlet virtual LANs. Chinese UI."
 icon = "store/icon.png"
 cover = "store/cover.png"
 screenshots = [
+    "store/harbor-tournament.png",
     "store/lan-flop.png",
     "store/lan-nine.png",
-    "store/lan-raise.png",
+    "store/harbor-duel.png",
     "store/lan-showdown.png",
-    "store/lan-log.png",
+    "store/lan-raise.png",
     "store/lan-home.png",
-    "store/lan-join.png",
+    "store/lan-network.png",
 ]
 
 [names]
 zh-CN = "巅峰牌桌"
 [descriptions]
-zh-CN = "2 至 9 人在同一个可信局域网或同一个 Gizlet 虚拟局域网里，围坐一桌打无限注德州扑克。联机首次开放试用，新版采用中文界面，也可单机参赛或继续经典版（0.7）存档。"
+zh-CN = "坐进海港邀请赛的红绒牌桌，和桌边对手一路打到冠军单挑。自己玩可选九人桌、27 人海港赛和单挑，真人联网支持 2 至 9 人同桌，可通过局域网或 Gizlet 虚拟局域网入座。"
 [about]
 en = "store/about.en.md"
 zh-CN = "store/about.zh-CN.md"

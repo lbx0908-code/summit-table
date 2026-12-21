@@ -1,45 +1,35 @@
-# Summit Table · 巅峰牌桌 2.1
+# 巅峰牌桌 · 海港邀请赛 2.2.0
 
-从首页选择「创建牌桌」或「加入牌桌」。在同一局域网中使用房主的 IPv4 和六位房间码。异地玩家需要在系统中先连接同一 Gizlet 虚拟局域网，使用房主选择的 10.199 开头地址。2 到 9 人同桌，房主占一席，无机器人补位。房主确认开局并发下一手。每次行动 45 秒，超时自动过牌或弃牌。每人 60,000 虚拟筹码，首手盲注 600 / 1,200，大盲另付前注，四手升盲。
+从海港酒店选择「自己玩」或「真人联网」。两种玩法共享人物牌桌、立体筹码、发牌、翻牌和结算动画。主窗口内按 J 或返回键可以回到上一级。
 
-「经典续档」继续 0.7.0 锦标赛、战绩和时间余额。「单机模式」提供独立存档的 Vega 单挑、九人决赛桌与 27 人海港赛。新版大厅为中文，经典版支持中文和英文。
+## 自己玩
 
-## Play on a trusted LAN
+选择九人决赛桌、Vega 单挑或 27 人海港赛。27 人海港赛由三张牌桌开始，其他桌由电脑推进，随后合桌，最后进入冠军单挑。需要中途离开时，按 J 选择「保存并回酒店」。再按 J 返回首页，切到联网时保留单机牌局。
 
-Use **创建牌桌** to host or **加入牌桌** to join. Choose the host's private IPv4 interface, share the address and six-digit code privately and wait for 2–9 players, including the host. For a Gizlet virtual LAN, first join the same Gateway in the system and choose the host player's 10.199 address. The host starts the game and deals each hand. Each seat has 45 seconds to act, with an automatic check when free or fold facing a bet. Short connection losses trigger a reconnect attempt while the game remains open. The host closing the room ends play. LAN matches are not saved.
+## 真人联网
 
-The server listens on the selected IPv4 address on TCP 39267. The protocol is plaintext and the host controls the deck. Use trusted networks and trusted hosts only. Do not forward the game port to the internet. Only your hand and exposed showdown cards are sent to your client. This first LAN release has been exercised with nine seats on one machine. Physical devices and separate hosts on a virtual LAN still need field verification.
+2 到 9 人，房主占一席，开局后锁定座位。房主和朋友使用相同版本，连接同一可信局域网，或先在系统中加入同一个 Gizlet 虚拟局域网。房主选「创建牌桌」，左右切换至可达地址，建房后私下分享该 IPv4 及六位房间码。朋友选「加入牌桌」，入座后由房主开局和发下一手。每人 60,000 枚虚拟筹码，盲注从 600 / 1,200 开始，大盲另付前注，每四手升盲。每次行动 45 秒，超时能过牌就过牌，否则弃牌。房主离开会解散牌桌，联网牌局不存档。
 
-There is no web package because hosting a table requires a native TCP listener and selection of a physical or virtual network interface. The Mac-only local test option opens another window over loopback. Both windows are visible to anyone at that computer.
+Mac 本机试打可在创建牌桌时按左键选「本机双窗口测试」，建房后选「本机再开一窗」。两边均可独立操作。实际多人对战请每人使用自己的设备。
 
-| Action | Gizlet | Default keyboard |
+## Harbor Invitational
+
+Choose 自己玩 for solo or 真人联网 for a human table. Multiplayer seats 2–9 people including the host, over a trusted private IPv4 LAN or a preconnected Gizlet virtual LAN. The host shares the selected address and six-digit code privately. The protocol uses plaintext TCP 39267. Only use trusted networks and hosts. Do not forward the game port to the internet. Physical handheld and multi-device play still require field testing. No web package is included because hosting requires native network sockets. The main UI is in Chinese.
+
+| 操作 | 掌机 | 默认键盘 |
 | --- | --- | --- |
-| Select a control, change the wager | D-pad | Arrow keys / WASD |
-| Enter an on-screen digit, confirm | A | Enter, Space or K |
-| Cancel or leave | B | J |
-| Sound | X | I |
-| Submit address or code, open hand log | Y | U |
-| Switch nickname or wager preset | L1 / R1 | Q / E |
-| Delete digit or insert virtual LAN prefix | L1 / R1 | Q / E |
+| 移动、调整金额 | 方向键 | 方向键或 WASD |
+| 选择与确认 | A | 回车、空格或 K |
+| 暂停、返回或离开 | B | J |
+| 排名、行动记录、提交地址 | Y | U |
+| 切换昵称和金额档位 | L1 / R1 | Q / E |
+| 切换声音 | X | I |
 
-The 2.1 lobby and new solo UI are in Chinese. Choose **经典续档** to open the 0.7 tournament with the existing profile and original localization. **单机模式** runs the new heads-up duel, final table and 27-seat tournament with a separate save. After leaving the classic game, launch the app again to return to the LAN menu.
+## 进度与兼容
 
-## Classic 0.7 tournament
+所有牌局使用同一张海港人物红桌。沿用 2.1 单机存档。全新进度会尝试读取兼容的普通多桌赛事副本。旧档原件保留，特殊规则、历史与时间余额不迁入新进度。联机比赛不写入单机存档。
 
-The tournament starts with 27 seats and 60,000 chips per seat. Three balanced tables narrow to a final table and then heads-up. Every table uses the same betting and showdown engine. Squid tokens are optional. Each podium place earns time credit, with 30 minutes for first, 20 for second and 10 for third. Other finishes cost 10 minutes, paid from the bank first. Existing saves retain their balances and receive the shorter cooldown. All-in calls and raises require an explicit second choice. All-in, winning-hand and net-result panels wait for the player.
-
-## Classic controls
-
-| Action | Gizlet | Default keyboard |
-| --- | --- | --- |
-| Move focus / change a raise | D-pad | Arrows or WASD |
-| Confirm / deal next hand | A | Enter, Space or K |
-| Advance the broadcast by one shot | A | Enter, Space or K |
-| Toggle sound | X | I |
-| Open or close the statistics desk | Y | U |
-| Back / pause / exit lobby | B | Backspace or J |
-
-In Classic, set `GIZLET_LANG=en` for English or `zh-CN` for Chinese. With no language setting the game uses Chinese. The input library honors `GIZLET_INPUT_CONFIG` and `GIZLET_SWAP_AB`. `GIZLET_SAVE_DIR` selects the save location. Standalone runs use the user's `.summit-table` directory. A profile lock prevents two processes from spending the same credit. An unreadable save is preserved and reported on standard error.
+All playable modes share the red Harbor table. The 2.1 save location is preserved. Compatible unfinished tournaments are copied only to an empty profile. Special rules, completed history and time credits are not transferred. The UI honors `GIZLET_INPUT_CONFIG` and `GIZLET_SWAP_AB`. Saves follow `GIZLET_SAVE_DIR` when supplied by the launcher.
 
 ## Build and release
 
@@ -53,7 +43,7 @@ Install stable Rust, CMake, libclang and Python 3.11+. On macOS use Xcode Comman
 - `./scripts/dev.sh package aarch64-apple-darwin x86_64-apple-darwin` packages both Mac architectures on a Mac with those rustup targets installed.
 - `./scripts/dev.sh package x86_64-pc-windows-msvc` packages Windows from a Windows build host.
 
-Packages are written to `dist/`. `.github/workflows/store-ci.yml` builds each supported platform. A push to `main` publishes to the development channel. The release tag for this version is `v2.1.0`. Check the matching Actions run and Store endpoints before announcing availability.
+Packages are written to `dist/`. `.github/workflows/store-ci.yml` builds each supported platform. A push to `main` publishes to the development channel. The stable tag for this version is `v2.2.0`. Check the matching Actions run and Store endpoints before announcing availability.
 
 ## Tournament opponents and dealer
 
@@ -63,8 +53,6 @@ The regression suite replays two no-limit hands from day five of the 2023 Poker 
 
 Colored seat labels show each player's action and amount. The action line below the table identifies the most recent player and wager. Press X to mute table sounds.
 
-## Player statistics
+## Presentation
 
-The game derives VPIP, PFR, preflop 3-bet, flop continuation bet, WTSD and W$SD from the human player's decisions. VPIP and PFR use dealt hands. The 3-bet and continuation-bet rates use legal opportunities. WTSD uses flops seen, including all-in runouts. W$SD includes shares of contested pots. Uncalled returns alone do not count. Definitions follow Poker Copilot's statistics guide at https://pokercopilot.com/poker-statistics and PokerTracker's WTSD/WSD terminology. Rates aggregate counts across hands. Net-chip groups include squid settlement. Tournament history begins with hands dealt in 0.4.0 and is stored locally in the profile.
-
-`src/classic/` preserves the previous tournament, profile and statistics. The new solo and LAN modes use `src/poker.rs` and separate session state. Source and asset rights are recorded in `LICENSE` and `ASSETS.md`.
+`src/harbor.rs` handles input and mode selection. `src/screen/finals/frame.rs` prepares the player’s view. `src/screen/finals.rs` presents every game on the same Harbor stage. The legacy data module exists for import only. Asset credits are in `ASSETS.md`.
