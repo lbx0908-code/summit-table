@@ -23,9 +23,105 @@ use crate::{
 };
 use gizlet_device_input::{Button, InputConfig};
 use raylib_sys as rl;
-use std::{fs, path::PathBuf, time::Instant};
+use std::{
+    fs,
+    io::Write,
+    path::{Path, PathBuf},
+    sync::{Arc, Condvar, Mutex},
+    time::Instant,
+};
 #[cfg(test)]
 mod tests;
+
+struct SaveState {
+    latest: Option<Vec<u8>>,
+    closed: bool,
+    error: bool,
+}
+
+struct SaveWorker {
+    state: Arc<(Mutex<SaveState>, Condvar)>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl SaveWorker {
+    fn start(path: PathBuf) -> Self {
+        let state = Arc::new((
+            Mutex::new(SaveState {
+                latest: None,
+                closed: false,
+                error: false,
+            }),
+            Condvar::new(),
+        ));
+        let worker_state = Arc::clone(&state);
+        let thread = std::thread::Builder::new()
+            .name("career-save".into())
+            .spawn(move || {
+                let (lock, signal) = &*worker_state;
+                loop {
+                    let payload = {
+                        let mut guard = lock.lock().unwrap();
+                        while guard.latest.is_none() && !guard.closed {
+                            guard = signal.wait(guard).unwrap();
+                        }
+                        if let Some(bytes) = guard.latest.take() {
+                            bytes
+                        } else {
+                            break;
+                        }
+                    };
+                    let failed = write_atomic(&path, &payload).is_err();
+                    let mut guard = lock.lock().unwrap();
+                    guard.error = failed;
+                }
+            })
+            .ok();
+        Self { state, thread }
+    }
+
+    fn enqueue(&self, career: &Career, path: &Path) -> bool {
+        let Ok(bytes) = serde_json::to_vec(career) else {
+            return true;
+        };
+        if self.thread.is_none() {
+            return write_atomic(path, &bytes).is_err();
+        }
+        let (lock, signal) = &*self.state;
+        let mut guard = lock.lock().unwrap();
+        guard.latest = Some(bytes);
+        let error = guard.error;
+        signal.notify_one();
+        error
+    }
+
+    fn has_error(&self) -> bool {
+        self.state.0.lock().unwrap().error
+    }
+
+    fn finish(mut self) -> bool {
+        {
+            let (lock, signal) = &*self.state;
+            let mut guard = lock.lock().unwrap();
+            guard.closed = true;
+            signal.notify_one();
+        }
+        if let Some(handle) = self.thread.take() {
+            let _ = handle.join();
+        }
+        self.state.0.lock().unwrap().error
+    }
+}
+
+fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let folder = path.parent().unwrap();
+    fs::create_dir_all(folder)?;
+    let mut temp = tempfile::NamedTempFile::new_in(folder)?;
+    temp.write_all(bytes)?;
+    temp.as_file().sync_all()?;
+    temp.persist(path).map_err(|e| e.error)?;
+    Ok(())
+}
 
 fn run() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = std::env::args().collect();
@@ -104,7 +200,6 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         game.lobby.local_guest()?;
     }
     let mut input = gizlet_device_input::Input::new(InputConfig::load());
-    let mut screen = Screen::new();
     let bindings = [
         (Button::Left, Input::Left),
         (Button::Right, Input::Right),
@@ -119,6 +214,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     ];
     let mut previous = [false; 16];
     let mut holding = [0f32; 16];
+    let saver = if lock.is_ok() {
+        Some(SaveWorker::start(path.clone()))
+    } else {
+        None
+    };
     unsafe {
         let flags = if cfg!(feature = "gizlet-os") {
             rl::ConfigFlags::FLAG_FULLSCREEN_MODE as u32
@@ -129,37 +229,57 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         };
         rl::SetConfigFlags(flags);
         let (w, h) = if cfg!(feature = "gizlet-os") {
-            (640, 480)
+            (0, 0)
         } else {
             (1024, 768)
         };
-        rl::InitWindow(w, h, c"巅峰牌桌 2.2  ·  海港邀请赛".as_ptr());
+        rl::InitWindow(w, h, c"巅峰牌桌 2.3  ·  海港邀请赛".as_ptr());
         if !rl::IsWindowReady() {
             return Err("Game window unavailable".into());
         }
         #[cfg(target_os = "macos")]
         if args.iter().any(|arg| arg == "--local-seat") {
-            rl::SetWindowTitle(c"巅峰牌桌 2.2  ·  海港邀请赛 · 本机玩家".as_ptr());
+            rl::SetWindowTitle(c"巅峰牌桌 2.3  ·  海港邀请赛 · 本机玩家".as_ptr());
             rl::SetWindowSize(768, 576);
             let monitor = rl::GetCurrentMonitor();
             rl::SetWindowPosition((rl::GetMonitorWidth(monitor) - 782).max(0), 92);
         }
         rl::SetWindowMinSize(640, 480);
-        rl::SetTargetFPS(30);
+        rl::SetTargetFPS(60);
         rl::SetExitKey(0);
+        let render_scale = if cfg!(feature = "gizlet-os") {
+            let sw = rl::GetScreenWidth();
+            let sh = rl::GetScreenHeight();
+            if sw <= 640 && sh <= 480 {
+                0.5
+            } else if sw <= 1024 && sh <= 768 {
+                0.75
+            } else {
+                1.0
+            }
+        } else {
+            1.0
+        };
+        let mut screen = Screen::with_scale(render_scale);
+        let tex_w = screen.art.pixel_width() as i32;
+        let tex_h = screen.art.pixel_height() as i32;
         let audio = audio::Audio::open();
         let texture = rl::LoadTextureFromImage(rl::Image {
             data: screen.art.buffer.data_mut().as_mut_ptr().cast(),
-            width: art::WIDTH as i32,
-            height: art::HEIGHT as i32,
+            width: tex_w,
+            height: tex_h,
             mipmaps: 1,
             format: 7,
         });
-        rl::SetTextureFilter(texture, 1);
+        let exact_fit = cfg!(feature = "gizlet-os")
+            && rl::GetScreenWidth() == tex_w
+            && rl::GetScreenHeight() == tex_h;
+        rl::SetTextureFilter(texture, if exact_fit { 0 } else { 1 });
         let mut last_time = Instant::now();
         let mut frames = 0;
         let mut pointer = false;
         let mut dragging = false;
+        let mut last_render_key: Option<u64> = None;
         while !rl::WindowShouldClose() && !game.lobby.exit {
             let clock = Instant::now();
             let seconds = (clock - last_time).as_secs_f32().min(0.10);
@@ -267,12 +387,20 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             if let Some(cue) = game.lobby.cue.take().or_else(|| game.solo.cue.take()) {
                 audio.play(cue, game.solo.career.muted);
             }
-            if game.solo.changed {
-                game.solo.save_error = game.solo.career.save(&path).is_err();
-                game.solo.changed = false;
+            if let Some(worker) = &saver {
+                if game.solo.changed {
+                    game.solo.save_error = worker.enqueue(&game.solo.career, &path);
+                    game.solo.changed = false;
+                } else {
+                    game.solo.save_error = worker.has_error();
+                }
             }
-            game.draw(&mut screen);
-            rl::UpdateTexture(texture, screen.art.buffer.data().as_ptr().cast());
+            let render_key = game.render_key();
+            if last_render_key != Some(render_key) {
+                game.draw(&mut screen);
+                rl::UpdateTexture(texture, screen.art.buffer.data().as_ptr().cast());
+                last_render_key = Some(render_key);
+            }
             rl::BeginDrawing();
             rl::ClearBackground(rl::Color {
                 r: 5,
@@ -285,8 +413,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 rl::Rectangle {
                     x: 0.,
                     y: 0.,
-                    width: 1280.,
-                    height: 960.,
+                    width: tex_w as f32,
+                    height: tex_h as f32,
                 },
                 dest,
                 rl::Vector2 { x: 0., y: 0. },
@@ -304,7 +432,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 break;
             }
         }
-        if game.solo.save_error {
+        let worker_failed = saver.map_or(false, SaveWorker::finish);
+        if game.solo.save_error || worker_failed {
             game.solo.career.save(&path)?;
         }
         drop(audio);

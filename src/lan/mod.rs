@@ -30,7 +30,7 @@ enum Overlay {
     Exit,
     Log(usize),
 }
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Btn {
     Host,
     Join,
@@ -176,6 +176,7 @@ impl App {
     pub(crate) fn at_home(&self) -> bool {
         self.active && self.page == Page::Home
     }
+    #[cfg(test)]
     pub(crate) fn home_online(&self) -> bool {
         self.at_home() && self.focus == Btn::Online
     }
@@ -195,6 +196,60 @@ impl App {
     }
     pub(crate) fn prior(&self) -> Option<&View> {
         self.prev_table.as_ref()
+    }
+    pub(crate) fn render_key(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        (self.page as u8).hash(&mut h);
+        std::mem::discriminant(&self.overlay).hash(&mut h);
+        if let Overlay::Log(p) = self.overlay {
+            p.hash(&mut h);
+        }
+        self.focus.hash(&mut h);
+        self.alias.hash(&mut h);
+        self.index.hash(&mut h);
+        self.addresses.len().hash(&mut h);
+        if let Some(ip) = self.addresses.get(self.index) {
+            ip.octets().hash(&mut h);
+        }
+        self.address.hash(&mut h);
+        self.code.hash(&mut h);
+        self.amount.hash(&mut h);
+        self.pending.hash(&mut h);
+        self.reconnecting().hash(&mut h);
+        (self.remaining > 0.0).hash(&mut h);
+        if self.remaining > 0.0 {
+            self.notice.hash(&mut h);
+        }
+        if let Some(s) = &self.snap {
+            s.you.hash(&mut h);
+            s.seconds.hash(&mut h);
+            s.aliases.hash(&mut h);
+            s.online.hash(&mut h);
+            if let Some(t) = &s.table {
+                true.hash(&mut h);
+                t.number.hash(&mut h);
+                t.turn.hash(&mut h);
+                t.pot.hash(&mut h);
+                t.board.len().hash(&mut h);
+                t.actor.hash(&mut h);
+                t.done.hash(&mut h);
+                t.showdown.hash(&mut h);
+                t.champion.hash(&mut h);
+                t.log.len().hash(&mut h);
+                if self.age < 1.8 {
+                    ((self.age * 60.0) as u32).hash(&mut h);
+                } else {
+                    u32::MAX.hash(&mut h);
+                }
+            } else {
+                false.hash(&mut h);
+                ((self.now * 30.0) as u32).hash(&mut h);
+            }
+        } else {
+            ((self.now * 30.0) as u32).hash(&mut h);
+        }
+        h.finish()
     }
     #[cfg(target_os = "macos")]
     pub fn local_guest(&mut self) -> std::io::Result<()> {

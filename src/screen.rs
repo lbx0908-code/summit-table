@@ -1,7 +1,7 @@
 use crate::art::*;
 use crate::broadcast::{best_five,settle_reason};
 use crate::duel::{Beat,Game,Input,Mode,Page,Session,FINALISTS};
-use crate::objects::{Camera,Deck,stack};
+use crate::objects::{Camera,ChipCache,Deck,stack};
 use crate::poker::{rank,small_blind,Move,NAMES};
 use tiny_skia::{Pixmap,PixmapPaint,Transform,FilterQuality};
 use std::f32::consts::PI;
@@ -137,17 +137,46 @@ pub fn hit(state:&Session,across:i32,down:i32)->Option<Target>{
 }
 
 pub struct Screen{
-    pub art:Painter,deck:Deck,room:Pixmap,arena:finals::Arena,
+    pub art:Painter,deck:Deck,hotel_baked:Pixmap,arena:finals::Arena,chips:ChipCache,
 }
 impl Screen{
-    pub fn new()->Self{
-        let mut art=Painter::new();
+    pub fn new()->Self{Self::with_scale(1.0)}
+    pub fn with_scale(scale:f32)->Self{
+        let (room,full,empty,sides)=std::thread::scope(|scope|{
+            let h_room=scope.spawn(||Pixmap::decode_png(include_bytes!("../assets/scene/harbor.png")).unwrap());
+            let h_full=scope.spawn(||Pixmap::decode_png(include_bytes!("../assets/scene/final.png")).unwrap());
+            let h_empty=scope.spawn(||Pixmap::decode_png(include_bytes!("../assets/scene/chairs.png")).unwrap());
+            let h_sides=scope.spawn(||Pixmap::decode_png(include_bytes!("../assets/scene/sides.png")).unwrap());
+            (
+                h_room.join().unwrap(),
+                h_full.join().unwrap(),
+                h_empty.join().unwrap(),
+                h_sides.join().unwrap(),
+            )
+        });
+        let mut art=Painter::with_scale(scale);
         let deck=Deck::new(&mut art);
-        Self{art,deck,room:Pixmap::decode_png(include_bytes!("../assets/scene/harbor.png")).unwrap(),arena:finals::Arena::new()}
+        let hotel_baked=Self::bake_hotel(&mut art,&room);
+        let arena=finals::Arena::from_plates(&full,&empty,&sides,scale);
+        Self{art,deck,hotel_baked,arena,chips:ChipCache::default()}
+    }
+    fn bake_hotel(art:&mut Painter,photo:&Pixmap)->Pixmap{
+        let w=art.pixel_width();
+        let h=art.pixel_height();
+        let s=art.scale();
+        let surface=Pixmap::new(w,h).unwrap();
+        let (baked,())=art.with_surface(surface,s,(0.,0.),|canvas|{
+            let zoom=WIDTH as f32/photo.width() as f32*1.018*s;
+            let matrix=Transform::from_row(zoom,0.,0.,zoom,640.*(1.-1.018)*s,480.*(1.-1.018)*s);
+            canvas.buffer.draw_pixmap(0,0,photo.as_ref(),&PixmapPaint{quality:FilterQuality::Bilinear,..Default::default()},matrix,None);
+            canvas.fade(0,0,890,960,0x050914,232,0,true);
+            canvas.fade(0,717,1280,243,0x070912,0,200,false);
+        });
+        baked
     }
     pub fn multiplayer(&mut self,app:&crate::lan::App){
-        if let Some((room, table, time, age)) = app.scene() {
-            self.network_table(room, table, app.prior(), time, age);
+        if let Some((room, table, _time, age)) = app.scene() {
+            self.network_table(room, table, app.prior(), age);
         } else {
             self.hotel_backdrop(app.clock());
         }
@@ -169,12 +198,6 @@ impl Screen{
             self.art.mid(640,58,if state.save_error{"保存失败 · 请检查可用空间"}else if state.career.muted{"音效已关闭"}else{"音效已开启"},22,CREAM);
         }
     }
-    fn scene(canvas:&mut Painter,photo:&Pixmap,scale:f32,shift:f32)->Transform{
-        let zoom=WIDTH as f32/photo.width() as f32*scale;
-        let matrix=Transform::from_row(zoom,0.,0.,zoom,640.*(1.-scale)+shift,480.*(1.-scale));
-        canvas.buffer.draw_pixmap(0,0,photo.as_ref(),&PixmapPaint{quality:FilterQuality::Bilinear,..Default::default()},matrix,None);
-        matrix
-    }
     fn sparks(canvas:&mut Painter,time:f32,amount:usize){
         for index in 0..amount{
             let phase=index as f32*21.74;
@@ -186,9 +209,7 @@ impl Screen{
     }
     fn hotel_backdrop(&mut self,time:f32){
         let canvas=&mut self.art;
-        Self::scene(canvas,&self.room,1.018+0.006*(time*0.35).sin(),3.*(time*0.33).sin());
-        canvas.fade(0,0,890,960,0x050914,232,0,true);
-        canvas.fade(0,717,1280,243,0x070912,0,200,false);
+        canvas.buffer.data_mut().copy_from_slice(self.hotel_baked.data());
         Self::sparks(canvas,time,31);
     }
     fn harbor(&mut self,state:&Session){
@@ -273,7 +294,7 @@ impl Screen{
             canvas.text(365,866,if state.mode==Mode::Duel && !championship{"U  手册"}else{"U  战绩"},21,CREAM);canvas.text(484,866,"J  回首页",21,CREAM);
         }
         canvas.right(1212,899,if tournament{"海港邀请赛    /    27 人锦标赛"}else if finals{"海港邀请赛    /    九人决赛桌"}else{"海港邀请赛    /    冠军单挑"},22,GOLD);
-        canvas.right(1212,930,"HARBOR INVITATIONAL    ·    2.2",16,QUIET);
+        canvas.right(1212,930,"HARBOR INVITATIONAL    ·    2.3",16,QUIET);
     }
     fn actions(canvas:&mut Painter,state:&Session,choice:bool,available:&[usize]){
         let game=state.game();let hand=&game.hand;

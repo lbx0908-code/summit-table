@@ -1,4 +1,4 @@
-# 巅峰牌桌 · 海港邀请赛 2.2.0
+# 巅峰牌桌 · 海港邀请赛 2.3.0
 
 从海港酒店选择「自己玩」或「真人联网」。两种玩法共享人物牌桌、立体筹码、发牌、翻牌和结算动画。主窗口内按 J 或返回键可以回到上一级。
 
@@ -43,7 +43,7 @@ Install stable Rust, CMake, libclang and Python 3.11+. On macOS use Xcode Comman
 - `./scripts/dev.sh package aarch64-apple-darwin x86_64-apple-darwin` packages both Mac architectures on a Mac with those rustup targets installed.
 - `./scripts/dev.sh package x86_64-pc-windows-msvc` packages Windows from a Windows build host.
 
-Packages are written to `dist/`. `.github/workflows/store-ci.yml` builds each supported platform. A push to `main` publishes to the development channel. The stable tag for this version is `v2.2.0`. Check the matching Actions run and Store endpoints before announcing availability.
+Packages are written to `dist/`. `.github/workflows/store-ci.yml` builds each supported platform. A push to `main` publishes to the development channel. The stable tag for this version is `v2.3.0`. Check the matching Actions run and Store endpoints before announcing availability.
 
 ## Tournament opponents and dealer
 
@@ -53,6 +53,6 @@ The regression suite replays two no-limit hands from day five of the 2023 Poker 
 
 Colored seat labels show each player's action and amount. The action line below the table identifies the most recent player and wager. Press X to mute table sounds.
 
-## Presentation
+## Presentation and performance
 
-`src/harbor.rs` handles input and mode selection. `src/screen/finals/frame.rs` prepares the player’s view. `src/screen/finals.rs` presents every game on the same Harbor stage. The legacy data module exists for import only. Asset credits are in `ASSETS.md`.
+`src/harbor.rs` handles input, mode selection and dirty-frame keys. `src/screen/finals/frame.rs` prepares the player’s view. `src/screen/finals.rs` presents every game on the same Harbor stage with pre-baked backdrops, cached chip sprites, fast scanline fades and perspective card rendering. On Gizlet OS, the canvas scales to the native handheld resolution (`640×480` on R36S, `960×720` on 1024×768 panels) while desktop builds render at `1280×960`. Static frames skip redundant redraws and texture uploads, and solo career saves flush on a background worker thread so disk `fsync` does not stall frames. The legacy data module exists for import only. Asset credits are in `ASSETS.md`.

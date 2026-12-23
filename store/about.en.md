@@ -2,7 +2,7 @@
 
 Invite 1–8 friends to a single-table no-limit hold’em tournament. The host plays too, for a total of 2–9 players. Empty seats stay empty. Play down to heads-up and win all the virtual chips to take the title.
 
-Choose 自己玩 (Solo) or 真人联网 (Multiplayer) in the Harbor hotel. All matches use the Harbor red felt, seated characters, perspective camera, card animations and chip stacks. The UI is in Chinese. Multiple clients were tested on one Mac. Cross-device and handheld testing remains open.
+Choose 自己玩 (Solo) or 真人联网 (Multiplayer) in the Harbor hotel. All matches use the Harbor red felt, seated characters, perspective camera, card animations and chip stacks. Version 2.3.0 adds pre-baked backdrops, cached chip sprites, dirty-frame skipping, native handheld resolution scaling and background career saves for smoother frame pacing while preserving the same visuals. The UI is in Chinese. Multiple clients and frame-time benchmarks were verified on one Mac. Cross-device and handheld field testing remains open.
 
 ## Start a table
 

@@ -5,7 +5,8 @@ mod frame;
 use frame::{SeatView,TableFrame};
 
 pub(super) struct Arena{
-    full:Pixmap,empty:Pixmap,sides:Pixmap,scene:Pixmap,present:u16,
+    full_top:Pixmap,empty_top:Pixmap,sides_top:Pixmap,scene:Pixmap,present:u16,
+    z:f32,tx:f32,ty:f32,top_rows:usize,
 }
 
 const SEAMS:[&[(usize,usize)];7]=[
@@ -26,41 +27,71 @@ fn seam(points:&[(usize,usize)],row:usize)->usize{
 }
 
 impl Arena{
-    pub(super) fn new()->Self{
-        let full=Pixmap::decode_png(include_bytes!("../../assets/scene/final.png")).unwrap();
-        let empty=Pixmap::decode_png(include_bytes!("../../assets/scene/chairs.png")).unwrap();
-        let sides=Pixmap::decode_png(include_bytes!("../../assets/scene/sides.png")).unwrap();
-        for plate in [&full,&empty,&sides]{assert_eq!((plate.width(),plate.height()),(1536,1024));}
-        Self{scene:full.clone(),full,empty,sides,present:0x1ff}
+    pub(super) fn from_plates(full:&Pixmap,empty:&Pixmap,sides:&Pixmap,scale:f32)->Self{
+        for plate in [full,empty,sides]{assert_eq!((plate.width(),plate.height()),(1536,1024));}
+        let w=((WIDTH as f32*scale).round() as u32).max(1);
+        let h=((HEIGHT as f32*scale).round() as u32).max(1);
+        let z=Camera::REST.zoom*WIDTH as f32/1536.*scale;
+        let tx=640.*(1.-Camera::REST.zoom)*scale;
+        let ty=(534.-483.*Camera::REST.zoom)*scale;
+        let view=Transform::from_row(z,0.,0.,z,tx,ty);
+        let paint=PixmapPaint{quality:FilterQuality::Bilinear,..Default::default()};
+        let mut scene=Pixmap::new(w,h).unwrap();
+        scene.fill(tiny_skia::Color::from_rgba8(11,14,23,255));
+        scene.draw_pixmap(0,0,full.as_ref(),&paint,view,None);
+        let top_rows=((530.*z+ty).ceil().max(1.) as usize).min(h as usize);
+        let render_top=|plate:&Pixmap|{
+            let mut strip=Pixmap::new(w,top_rows as u32).unwrap();
+            strip.fill(tiny_skia::Color::from_rgba8(11,14,23,255));
+            strip.draw_pixmap(0,0,plate.as_ref(),&paint,view,None);
+            strip
+        };
+        let (full_top,empty_top,sides_top)=std::thread::scope(|scope|{
+            let a=scope.spawn(||render_top(full));
+            let b=scope.spawn(||render_top(empty));
+            let c=scope.spawn(||render_top(sides));
+            (a.join().unwrap(),b.join().unwrap(),c.join().unwrap())
+        });
+        Self{full_top,empty_top,sides_top,scene,present:0x1ff,z,tx,ty,top_rows}
     }
     fn arrange(&mut self,ids:&[usize]){
         let occupied=ids.iter().fold(0u16,|mask,id|mask | (1<<id));
         if self.present==occupied{return;}
         self.present=occupied;
-        let stride=self.full.width() as usize;
-        for row in 0..530{
-            let spans=SEAMS.map(|points|seam(points,row));
+        let w=self.scene.width() as usize;
+        let has_1=occupied&(1<<1)!=0;
+        let has_2=occupied&(1<<2)!=0;
+        let has_7=occupied&(1<<7)!=0;
+        let has_8=occupied&(1<<8)!=0;
+        let dst=self.scene.data_mut();
+        let full=self.full_top.data();
+        let empty=self.empty_top.data();
+        let sides=self.sides_top.data();
+        for row in 0..self.top_rows{
+            let sy_f=(row as f32-self.ty)/self.z;
+            if sy_f<0.{continue;}
+            let sy=(sy_f.round() as usize).min(529);
+            let spans=SEAMS.map(|points|((seam(points,sy) as f32*self.z+self.tx).round() as i32).clamp(0,w as i32) as usize);
             let mut left=0;
-            for (index,right) in spans.into_iter().chain([stride]).enumerate(){
+            for (index,right) in spans.into_iter().chain([w]).enumerate(){
+                if right<=left{continue;}
                 let id=index+1;
-                let offset=(row*stride+left)*4;
-                let range=offset..(row*stride+right)*4;
+                let offset=(row*w+left)*4;
+                let range=offset..(row*w+right)*4;
                 let source=match id{
-                    1|2 if !ids.contains(&1) && ids.contains(&2)=>&self.sides,
-                    7|8 if !ids.contains(&8) && ids.contains(&7)=>&self.sides,
-                    _ if occupied&(1<<id)!=0=>&self.full,
-                    _=>&self.empty,
+                    1|2 if !has_1 && has_2=>sides,
+                    7|8 if !has_8 && has_7=>sides,
+                    _ if occupied&(1<<id)!=0=>full,
+                    _=>empty,
                 };
-                self.scene.data_mut()[range.clone()].copy_from_slice(&source.data()[range]);
+                dst[range.clone()].copy_from_slice(&source[range]);
                 left=right;
             }
         }
     }
-    fn draw(&mut self,canvas:&mut Painter,camera:Camera,ids:&[usize]){
+    fn draw(&mut self,canvas:&mut Painter,ids:&[usize]){
         self.arrange(ids);
-        let zoom=camera.zoom*1280./self.scene.width() as f32;
-        let view=Transform::from_row(zoom,0.,0.,zoom,640.*(1.-camera.zoom)+camera.slide,534.-483.*camera.zoom);
-        canvas.buffer.draw_pixmap(0,0,self.scene.as_ref(),&PixmapPaint{quality:FilterQuality::Bilinear,..Default::default()},view,None);
+        canvas.buffer.data_mut().copy_from_slice(self.scene.data());
     }
 }
 
@@ -137,7 +168,7 @@ fn nameplate(canvas:&mut Painter,player:&SeatView){
     }
 }
 
-fn seat_pile(canvas:&mut Painter,camera:Camera,id:usize,amount:i32){
+fn seat_pile(canvas:&mut Painter,chips:&mut ChipCache,camera:Camera,id:usize,amount:i32){
     if amount<=0{return;}
     let at=SEATS[id];
     let near=id==1 || id==8;
@@ -146,8 +177,8 @@ fn seat_pile(canvas:&mut Painter,camera:Camera,id:usize,amount:i32){
     let across=at.across+sign*if near{74.}else{59.};
     let pieces=(((amount as f32/60000.).sqrt()*13.).round() as usize).clamp(1,21);
     let second=pieces/3;
-    stack(canvas,camera,across,at.down+12.,radius,pieces-second,2,0.,id as f32);
-    stack(canvas,camera,across+radius*1.28*sign,at.down+22.,radius*0.91,second,id%2,0.,0.34);
+    chips.draw(canvas,camera,across,at.down+12.,radius,pieces-second,2,0.,id as f32);
+    chips.draw(canvas,camera,across+radius*1.28*sign,at.down+22.,radius*0.91,second,id%2,0.,0.34);
 }
 fn dealer_button(canvas:&mut Painter,camera:Camera,id:usize){
     let (across,down)=[(405.,738.),(265.,560.),(338.,411.),(396.,404.),(594.,380.),
@@ -191,7 +222,7 @@ fn deal_pair(canvas:&mut Painter,deck:&Deck,camera:Camera,frame:&TableFrame,seat
     }
 }
 
-fn community(canvas:&mut Painter,deck:&Deck,camera:Camera,frame:&TableFrame){
+fn community(canvas:&mut Painter,deck:&Deck,chips:&mut ChipCache,camera:Camera,frame:&TableFrame){
     let pool=frame.pot;
     let label=format!("底池   {}",money(pool));
     canvas.oval(640.,410.,153.,26.,0x30040f,135);
@@ -199,7 +230,7 @@ fn community(canvas:&mut Painter,deck:&Deck,camera:Camera,frame:&TableFrame){
     if !frame.settled{
         let count=((pool as f32/1200.).sqrt().round() as usize).clamp(2,11);
         for (offset,size,kind) in [(-177.,count,0),(-148.,count/2,1),(154.,count/2,2),(182.,count,3)]{
-            stack(canvas,camera,640.+offset,419.,17.,size,kind,0.,offset);
+            chips.draw(canvas,camera,640.+offset,419.,17.,size,kind,0.,offset);
         }
     }
     for index in 0..5{
@@ -229,7 +260,7 @@ fn header(canvas:&mut Painter,f:&TableFrame){
     if !f.online{canvas.right(1248,37,if f.duel{"U   交锋手册"}else{"U   排名与记录"},22,GOLD);}
 }
 
-fn player_panel(canvas:&mut Painter,camera:Camera,frame:&TableFrame){
+fn player_panel(canvas:&mut Painter,chips_cache:&mut ChipCache,camera:Camera,frame:&TableFrame){
     let Some(player)=frame.seats.iter().find(|p|p.slot==0) else{
         canvas.plaque(430.,663.,420.,88.,GOLD,0x15131b,235);
         canvas.mid(640,719,"已淘汰    ·    观战中",29,CREAM);return;
@@ -238,7 +269,7 @@ fn player_panel(canvas:&mut Painter,camera:Camera,frame:&TableFrame){
     let pieces=(((chips as f32/60000.).sqrt()*27.).round() as usize).min(45);
     for (index,fraction) in [0.26,0.45,0.29].into_iter().enumerate(){
         let count=if pieces>0{((pieces as f32*fraction).round() as usize).max(1)}else{0};
-        stack(canvas,camera,180.+index as f32*73.,739.-if index==1{21.}else{0.},37.,count,index,0.,index as f32*1.3);
+        chips_cache.draw(canvas,camera,180.+index as f32*73.,739.-if index==1{21.}else{0.},37.,count,index,0.,index as f32*1.3);
     }
     let visible=frame.board.iter().enumerate().take_while(|(i,_)|frame.progress[*i]>=0.5).count();
     let detail=if !player.live{"已弃牌"}else if visible>=3 && player.cards.is_some(){
@@ -324,23 +355,23 @@ impl Screen{
         self.draw_arena(&TableFrame::solo(state));
         footer(&mut self.art,state);
     }
-    pub(super) fn network_table(&mut self, room:&crate::lan::net::Snapshot, view:&crate::lan::table::View, prior:Option<&crate::lan::table::View>,time:f32,age:f32){
-        if let Some(frame)=TableFrame::network(room,view,prior,time,age){self.draw_arena(&frame);}
+    pub(super) fn network_table(&mut self, room:&crate::lan::net::Snapshot, view:&crate::lan::table::View, prior:Option<&crate::lan::table::View>,age:f32){
+        if let Some(frame)=TableFrame::network(room,view,prior,age){self.draw_arena(&frame);}
         else {self.art.rect(0.,0.,1280.,960.,0x131721,255);self.art.mid(640,480,"正在同步牌桌",30,LIGHT);}
     }
     fn draw_arena(&mut self,frame:&TableFrame){
         let canvas=&mut self.art;
-        let camera=Camera{zoom:1.004+frame.zoom+0.0015*(frame.time*0.56).sin(),slide:1.3*(frame.time*0.47).sin()};
+        let camera=Camera::REST;
         let slots:Vec<_>=frame.seats.iter().map(|p|p.slot).collect();
-        self.arena.draw(canvas,camera,&slots);
+        self.arena.draw(canvas,&slots);
         header(canvas,frame);
         for (seat,player) in frame.seats.iter().enumerate().filter(|(_,p)|p.slot!=0){
-            seat_pile(canvas,camera,player.slot,player.chips);
+            seat_pile(canvas,&mut self.chips,camera,player.slot,player.chips);
             deal_pair(canvas,&self.deck,camera,frame,seat);
             nameplate(canvas,player);
         }
-        community(canvas,&self.deck,camera,frame);
-        player_panel(canvas,camera,frame);
+        community(canvas,&self.deck,&mut self.chips,camera,frame);
+        player_panel(canvas,&mut self.chips,camera,frame);
         dealer_button(canvas,camera,slots[frame.dealer]);
         if let Some(hero)=slots.iter().position(|&slot|slot==0){deal_pair(canvas,&self.deck,camera,frame,hero);}
         let pile=|slot:usize|{let at=SEATS[slot];if slot==0{(242.,722.)}else{(at.across+if slot<5{-60.}else{60.},at.down+8.)}};

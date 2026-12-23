@@ -31,16 +31,11 @@ pub(super) struct TableFrame<'a> {
     pub caption: String,
     pub hero_line: String,
     pub settled: bool,
-    pub time: f32,
     pub age: f32,
     pub deal: Option<f32>,
     pub reveal: Option<f32>,
     pub collect: Option<f32>,
     pub push: Option<(usize, i32)>,
-    pub zoom: f32,
-}
-fn surge(age: f32, length: f32, max: f32) -> f32 {
-    max * (PI * (age / length).clamp(0., 1.)).sin()
 }
 
 // A smaller table is centered on the same set of illustrated chairs. Stable for the
@@ -169,7 +164,6 @@ impl<'a> TableFrame<'a> {
                 format!("本轮投入  {}", money(h.bets[0]))
             },
             settled,
-            time: state.time,
             age: state.age,
             deal: (beat == Beat::Deal).then_some(state.age),
             reveal: (beat == Beat::Reveal).then_some(state.age),
@@ -187,11 +181,6 @@ impl<'a> TableFrame<'a> {
                         amount,
                     )
                 }),
-            zoom: match beat {
-                Beat::Reveal => surge(state.age, 1.02, 0.018),
-                Beat::Board => surge(state.age, 0.86, 0.008),
-                _ => 0.,
-            },
         }
     }
 
@@ -199,7 +188,6 @@ impl<'a> TableFrame<'a> {
         room: &'a Snapshot,
         t: &'a View,
         previous: Option<&View>,
-        time: f32,
         age: f32,
     ) -> Option<Self> {
         let n = t.players.len();
@@ -339,20 +327,12 @@ impl<'a> TableFrame<'a> {
             caption,
             hero_line,
             settled: t.done,
-            time,
             age,
             deal: (prior.is_none() && !t.done && t.board.is_empty() && age < 0.8)
                 .then_some(age * 1.85),
             reveal: reveal.then_some(age * 1.35),
             collect: (t.done && age >= collect_start).then_some(age - collect_start),
             push,
-            zoom: if reveal {
-                surge(age, 1.02, 0.018)
-            } else if flip {
-                surge(age, 0.86, 0.008)
-            } else {
-                0.
-            },
         })
     }
 }

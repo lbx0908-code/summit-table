@@ -132,23 +132,25 @@ pub fn rank(cards: &[u8]) -> u32 {
                 .chain(group(1).filter(|&value| value != trip).take(2)),
         );
     }
-    let pairs: Vec<_> = group(2).take(2).collect();
-    if pairs.len() == 2 {
-        return pack(
-            2,
-            [
-                pairs[0],
-                pairs[1],
-                group(1).find(|value| !pairs.contains(value)).unwrap_or(0),
-            ],
-        );
-    }
-    if let Some(&pair) = pairs.first() {
+    let mut pair_iter = group(2);
+    if let Some(high_pair) = pair_iter.next() {
+        if let Some(low_pair) = pair_iter.next() {
+            return pack(
+                2,
+                [
+                    high_pair,
+                    low_pair,
+                    group(1)
+                        .find(|&value| value != high_pair && value != low_pair)
+                        .unwrap_or(0),
+                ],
+            );
+        }
         return pack(
             1,
-            [pair]
+            [high_pair]
                 .into_iter()
-                .chain(group(1).filter(|&value| value != pair).take(3)),
+                .chain(group(1).filter(|&value| value != high_pair).take(3)),
         );
     }
     pack(0, group(1))

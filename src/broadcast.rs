@@ -108,22 +108,25 @@ pub fn best_five(hand: &Hand, seat: usize) -> ([u8; 5], u32) {
 
 /// Used at showdown by both local and network views. No private deal state needed.
 pub fn best_known(board: &[u8; 5], hole: [u8; 2]) -> ([u8; 5], u32) {
-    let mut seven = board.to_vec();
-    seven.extend(hole);
+    let seven = [
+        board[0], board[1], board[2], board[3], board[4], hole[0], hole[1],
+    ];
     let mut best = [0; 5];
     let mut highest = 0;
+    let mut selected = [0u8; 5];
     for first in 0..7 {
         for second in first + 1..7 {
-            let selected: Vec<_> = seven
-                .iter()
-                .enumerate()
-                .filter(|(index, _)| *index != first && *index != second)
-                .map(|(_, card)| *card)
-                .collect();
+            let mut out = 0;
+            for (index, &card) in seven.iter().enumerate() {
+                if index != first && index != second {
+                    selected[out] = card;
+                    out += 1;
+                }
+            }
             let score = rank(&selected);
             if score > highest {
                 highest = score;
-                best.copy_from_slice(&selected);
+                best = selected;
             }
         }
     }
